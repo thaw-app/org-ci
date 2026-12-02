@@ -268,9 +268,12 @@ jobs:
         run: |
           set -euo pipefail
           names=()
+          # GitHub names are case-insensitive, as the expressions below compare them.
+          # tr, since macOS runners have bash 3.2, which lacks ${x,,}.
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
           for repo in "$UPDATES_REPO" "$APPCAST_REPO"; do
-            [[ -n "$repo" && "$repo" != "$CALLER" ]] || continue
-            if [[ "${repo%%/*}" != "$OWNER" ]]; then
+            [[ -n "$repo" && "$(lower "$repo")" != "$(lower "$CALLER")" ]] || continue
+            if [[ "$(lower "${repo%%/*}")" != "$(lower "$OWNER")" ]]; then
               echo "::error::${repo} is outside ${OWNER}; the App's token covers one owner"
               exit 1
             fi
@@ -306,6 +309,12 @@ jobs:
           DMG_DIGEST: ${{ inputs.dmg-digest }}
         run: |
           set -euo pipefail
+          # Its release would share the caller's tag and collide with the caller's own.
+          if [[ -n "$UPDATES_REPO" ]] \
+            && [[ "$(printf '%s' "$UPDATES_REPO" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" ]]; then
+            echo "::error::updates-repository must be a repository other than ${GITHUB_REPOSITORY}; leave it empty to publish here"
+            exit 1
+          fi
           # Sets state to none, draft or published.
           release_state() {
             local repo="$1" token="$2" out
