@@ -189,6 +189,14 @@ on:
         required: false
         type: boolean
         default: false
+      make-latest:
+        description: >-
+          Mark the published release as the repository's Latest. Off for a second
+          app released from the same repository, so its releases never replace the
+          main app's Latest, which download links follow.
+        required: false
+        type: boolean
+        default: true
       publish-appcast:
         description: Push the appcast once the release is published
         required: false
@@ -611,15 +619,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CATEGORY_SLUG: ${{ steps.discussion.outputs.slug }}
+          MAKE_LATEST: ${{ inputs.make-latest }}
         run: |
           set -euo pipefail
-          if [[ -z "$CATEGORY_SLUG" ]]; then
-            gh release edit "$TAG" --draft=false
-            echo "Published release ${TAG}"
-          else
-            gh release edit "$TAG" --draft=false --discussion-category "$CATEGORY_SLUG"
-            echo "Published release ${TAG}, discussion in ${CATEGORY_SLUG}"
+          args=(--draft=false)
+          # Publishing a draft can make it Latest. Only the off case is passed,
+          # so every other release publishes exactly as before.
+          if [[ "$MAKE_LATEST" != "true" ]]; then
+            args+=(--latest=false)
           fi
+          if [[ -n "$CATEGORY_SLUG" ]]; then
+            args+=(--discussion-category "$CATEGORY_SLUG")
+          fi
+          gh release edit "$TAG" "${args[@]}"
+          echo "Published release ${TAG}${CATEGORY_SLUG:+, discussion in ${CATEGORY_SLUG}}"
 
       - name: Publish updates release
         if: ${{ inputs.sparkle && inputs.updates-repository != '' && inputs.publish-release && !inputs.dry-run }}

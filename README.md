@@ -591,6 +591,7 @@ Inputs:
 | `environment` | yes | Caller environment that holds the release secrets |
 | `runner` | no | macOS runner label, default `macos-latest` |
 | `publish-release` | no | Publish at the end, default `false` leaves a draft |
+| `make-latest` | no | Mark the published release Latest, default `true`; off for a second app released from the same repository |
 | `publish-appcast` | no | Push the appcast once the release is published, default `true` |
 | `discussion-category` | no | Open a release discussion in this category when publishing |
 | `dry-run` | no | Produce and report every file, publish nothing |
