@@ -189,6 +189,14 @@ on:
         required: false
         type: boolean
         default: false
+      make-latest:
+        description: >-
+          Mark the published release as the repository's Latest. Off for a second
+          app released from the same repository, so its releases never replace the
+          main app's Latest, which download links follow.
+        required: false
+        type: boolean
+        default: true
       publish-appcast:
         description: Push the appcast once the release is published
         required: false
@@ -196,6 +204,14 @@ on:
         default: true
       discussion-category:
         description: Open a release discussion in this category when publishing. Empty opens none
+        required: false
+        type: string
+        default: ""
+      release-app-client-id:
+        description: >-
+          Client ID of a GitHub App installed on updates-repository and
+          appcast-repository. With RELEASE_APP_PRIVATE_KEY, its token writes
+          to them in place of UPDATES_GITHUB_TOKEN. Empty uses the token.
         required: false
         type: string
         default: ""
@@ -217,6 +233,9 @@ on:
       LEGACY_APPCAST_TOKEN:
         description: Token with contents write on legacy-appcast-repository
         required: false
+      RELEASE_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App named by release-app-client-id
+        required: false
 
 permissions:
   contents: read
@@ -236,6 +255,47 @@ jobs:
       SBOM_PATH: build/${{ inputs.sbom-name }}
       APPCAST_REPOSITORY: ${{ inputs.appcast-repository || github.repository }}
     steps:
+      # The App's token reaches only the repositories this release writes to
+      # besides the caller's, and replaces UPDATES_GITHUB_TOKEN wherever it is used.
+      - name: Name the updates repositories
+        id: updates-repos
+        if: ${{ inputs.release-app-client-id != '' }}
+        env:
+          UPDATES_REPO: ${{ inputs.updates-repository }}
+          APPCAST_REPO: ${{ inputs.appcast-repository }}
+          CALLER: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          names=()
+          # GitHub names are case-insensitive, as the expressions below compare them.
+          # tr, since macOS runners have bash 3.2, which lacks ${x,,}.
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          for repo in "$UPDATES_REPO" "$APPCAST_REPO"; do
+            [[ -n "$repo" && "$(lower "$repo")" != "$(lower "$CALLER")" ]] || continue
+            if [[ "$(lower "${repo%%/*}")" != "$(lower "$OWNER")" ]]; then
+              echo "::error::${repo} is outside ${OWNER}; the App's token covers one owner"
+              exit 1
+            fi
+            names+=("${repo#*/}")
+          done
+          if ((${#names[@]} == 0)); then
+            echo "::error::release-app-client-id is set, but nothing is written outside ${CALLER}"
+            exit 1
+          fi
+          echo "names=$(printf '%s\n' "${names[@]}" | sort -u | paste -sd, -)" >> "$GITHUB_OUTPUT"
+
+      - name: Mint the updates token
+        id: app-token
+        if: ${{ inputs.release-app-client-id != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.updates-repos.outputs.names }}
+          permission-contents: write
+
       # Refuse a tag that already shipped, unless a failed run published only the
       # caller's release, with this build's DMG; then resume after it.
       - name: Refuse a published release
@@ -243,12 +303,18 @@ jobs:
         if: ${{ !inputs.dry-run }}
         env:
           CALLER_TOKEN: ${{ github.token }}
-          UPDATES_TOKEN: ${{ secrets.UPDATES_GITHUB_TOKEN }}
+          UPDATES_TOKEN: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
           UPDATES_REPO: ${{ inputs.sparkle && inputs.updates-repository || '' }}
           PUBLISH_RELEASE: ${{ inputs.publish-release }}
           DMG_DIGEST: ${{ inputs.dmg-digest }}
         run: |
           set -euo pipefail
+          # Its release would share the caller's tag and collide with the caller's own.
+          if [[ -n "$UPDATES_REPO" ]] \
+            && [[ "$(printf '%s' "$UPDATES_REPO" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" ]]; then
+            echo "::error::updates-repository must be a repository other than ${GITHUB_REPOSITORY}; leave it empty to publish here"
+            exit 1
+          fi
           # Sets state to none, draft or published.
           release_state() {
             local repo="$1" token="$2" out
@@ -300,7 +366,7 @@ jobs:
       # are pinned by SHA. The appcast script and sparkle-release's remote come from it.
       - name: Checkout source
         id: source
-        uses: thaw-app/org-ci/actions/checkout-source@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/checkout-source@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           project-name: ${{ inputs.project-name }}
           target-name: ${{ inputs.target-name }}
@@ -324,7 +390,7 @@ jobs:
 
       - name: Resolve release notes
         id: notes
-        uses: thaw-app/org-ci/actions/release-notes@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/release-notes@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           tag: ${{ inputs.tag }}
           release-notes: ${{ inputs.release-notes }}
@@ -389,7 +455,7 @@ jobs:
         env:
           # The run's own token reaches the caller's branches; another
           # repository needs the updates token. Publish appcast uses the same.
-          GH_TOKEN: ${{ (inputs.appcast-repository != '' && inputs.appcast-repository != github.repository) && secrets.UPDATES_GITHUB_TOKEN || github.token }}
+          GH_TOKEN: ${{ (inputs.appcast-repository != '' && inputs.appcast-repository != github.repository) && (steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN) || github.token }}
           APPCAST_BRANCH: ${{ inputs.appcast-branch }}
         run: |
           set -euo pipefail
@@ -412,7 +478,7 @@ jobs:
       - name: Sparkle ZIP and appcast
         id: sparkle
         if: inputs.sparkle
-        uses: thaw-app/org-ci/actions/sparkle-release@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/sparkle-release@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           tag: ${{ inputs.tag }}
           channel: ${{ inputs.channel }}
@@ -423,7 +489,7 @@ jobs:
           sparkle-version: ${{ inputs.sparkle-version }}
           sparkle-sha256: ${{ inputs.sparkle-sha256 }}
           updates-repository: ${{ inputs.updates-repository }}
-          updates-token: ${{ secrets.UPDATES_GITHUB_TOKEN }}
+          updates-token: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
           release-html-url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
           release-notes: ${{ steps.notes.outputs.body }}
           publish-appcast: "false"
@@ -495,7 +561,7 @@ jobs:
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           # v3 ignores env GITHUB_TOKEN; the token input is required cross-repo.
-          token: ${{ secrets.UPDATES_GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
           repository: ${{ inputs.updates-repository }}
           tag_name: ${{ inputs.tag }}
           target_commitish: main
@@ -611,20 +677,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CATEGORY_SLUG: ${{ steps.discussion.outputs.slug }}
+          MAKE_LATEST: ${{ inputs.make-latest }}
         run: |
           set -euo pipefail
-          if [[ -z "$CATEGORY_SLUG" ]]; then
-            gh release edit "$TAG" --draft=false
-            echo "Published release ${TAG}"
-          else
-            gh release edit "$TAG" --draft=false --discussion-category "$CATEGORY_SLUG"
-            echo "Published release ${TAG}, discussion in ${CATEGORY_SLUG}"
+          args=(--draft=false)
+          # Publishing a draft can make it Latest. Only the off case is passed,
+          # so every other release publishes exactly as before.
+          if [[ "$MAKE_LATEST" != "true" ]]; then
+            args+=(--latest=false)
           fi
+          if [[ -n "$CATEGORY_SLUG" ]]; then
+            args+=(--discussion-category "$CATEGORY_SLUG")
+          fi
+          gh release edit "$TAG" "${args[@]}"
+          echo "Published release ${TAG}${CATEGORY_SLUG:+, discussion in ${CATEGORY_SLUG}}"
 
       - name: Publish updates release
         if: ${{ inputs.sparkle && inputs.updates-repository != '' && inputs.publish-release && !inputs.dry-run }}
         env:
-          GH_TOKEN: ${{ secrets.UPDATES_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
           GH_REPO: ${{ inputs.updates-repository }}
         run: |
           set -euo pipefail
@@ -633,13 +704,13 @@ jobs:
 
       - name: Publish appcast
         if: ${{ inputs.sparkle && inputs.publish-appcast && inputs.publish-release && !inputs.dry-run }}
-        uses: thaw-app/org-ci/actions/publish-file-to-branch@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/publish-file-to-branch@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           repository: ${{ env.APPCAST_REPOSITORY }}
           branch: ${{ inputs.appcast-branch }}
           source-path: ${{ steps.appcast.outputs.appcast-path }}
           destination-path: appcast.xml
-          token: ${{ (inputs.appcast-repository != '' && inputs.appcast-repository != github.repository) && secrets.UPDATES_GITHUB_TOKEN || github.token }}
+          token: ${{ (inputs.appcast-repository != '' && inputs.appcast-repository != github.repository) && (steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN) || github.token }}
           commit-message: "chore(sparkle): publish appcast for ${{ inputs.tag }} (${{ inputs.channel }})"
           create-branch-if-missing: "true"
           gitignore-allowlist: |
@@ -649,7 +720,7 @@ jobs:
 
       - name: Mirror legacy appcast
         if: ${{ inputs.sparkle && inputs.publish-appcast && inputs.publish-release && !inputs.dry-run && inputs.legacy-appcast-repository != '' && steps.appcast.outputs.legacy-appcast-path != '' }}
-        uses: thaw-app/org-ci/actions/publish-file-to-branch@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/publish-file-to-branch@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           repository: ${{ inputs.legacy-appcast-repository }}
           branch: ${{ inputs.legacy-appcast-branch }}

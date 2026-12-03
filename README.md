@@ -591,14 +591,20 @@ Inputs:
 | `environment` | yes | Caller environment that holds the release secrets |
 | `runner` | no | macOS runner label, default `macos-latest` |
 | `publish-release` | no | Publish at the end, default `false` leaves a draft |
+| `make-latest` | no | Mark the published release Latest, default `true`; off for a second app released from the same repository |
 | `publish-appcast` | no | Push the appcast once the release is published, default `true` |
 | `discussion-category` | no | Open a release discussion in this category when publishing |
+| `release-app-client-id` | no | Client ID of a GitHub App installed on `updates-repository` and `appcast-repository`; its token replaces `UPDATES_GITHUB_TOKEN` |
 | `dry-run` | no | Produce and report every file, publish nothing |
 
 Secrets, matched by name through `secrets: inherit`:
 `SPARKLE_ED25519_PRIVATE_KEY` when `sparkle` is on, `UPDATES_GITHUB_TOKEN` when
 `updates-repository` or `appcast-repository` is another repository, and
-`LEGACY_APPCAST_TOKEN` with `legacy-appcast-repository`. The run's own token is
+`LEGACY_APPCAST_TOKEN` with `legacy-appcast-repository`. With
+`release-app-client-id`, `RELEASE_APP_PRIVATE_KEY` takes the place of
+`UPDATES_GITHUB_TOKEN`: the run mints the App's token for those two
+repositories only, with `contents: write`, and uses it wherever the other token
+would go. The run's own token is
 used for the caller's release and branches, so the calling job needs
 `contents: write`, and `id-token: write` for cosign's keyless signing.
 
