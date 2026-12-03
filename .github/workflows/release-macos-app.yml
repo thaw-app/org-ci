@@ -366,7 +366,7 @@ jobs:
       # are pinned by SHA. The appcast script and sparkle-release's remote come from it.
       - name: Checkout source
         id: source
-        uses: thaw-app/org-ci/actions/checkout-source@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/checkout-source@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           project-name: ${{ inputs.project-name }}
           target-name: ${{ inputs.target-name }}
@@ -390,7 +390,7 @@ jobs:
 
       - name: Resolve release notes
         id: notes
-        uses: thaw-app/org-ci/actions/release-notes@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/release-notes@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           tag: ${{ inputs.tag }}
           release-notes: ${{ inputs.release-notes }}
@@ -478,7 +478,7 @@ jobs:
       - name: Sparkle ZIP and appcast
         id: sparkle
         if: inputs.sparkle
-        uses: thaw-app/org-ci/actions/sparkle-release@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/sparkle-release@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           tag: ${{ inputs.tag }}
           channel: ${{ inputs.channel }}
@@ -704,7 +704,7 @@ jobs:
 
       - name: Publish appcast
         if: ${{ inputs.sparkle && inputs.publish-appcast && inputs.publish-release && !inputs.dry-run }}
-        uses: thaw-app/org-ci/actions/publish-file-to-branch@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/publish-file-to-branch@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           repository: ${{ env.APPCAST_REPOSITORY }}
           branch: ${{ inputs.appcast-branch }}
@@ -720,7 +720,7 @@ jobs:
 
       - name: Mirror legacy appcast
         if: ${{ inputs.sparkle && inputs.publish-appcast && inputs.publish-release && !inputs.dry-run && inputs.legacy-appcast-repository != '' && steps.appcast.outputs.legacy-appcast-path != '' }}
-        uses: thaw-app/org-ci/actions/publish-file-to-branch@214298d1d187792fa31e638bf27b146f0de5565e
+        uses: thaw-app/org-ci/actions/publish-file-to-branch@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
         with:
           repository: ${{ inputs.legacy-appcast-repository }}
           branch: ${{ inputs.legacy-appcast-branch }}
