@@ -50,9 +50,16 @@ inputs:
     required: false
     default: "false"
   export-path:
-    description: Directory containing the exported .app
+    description: Directory containing the exported .app. Unused with zip
     required: false
     default: build/Export
+  zip:
+    description: >-
+      A ZIP of the app already published for this tag, named like the asset.
+      It is signed as it is, so its feed item matches the published bytes.
+      Empty zips export-path.
+    required: false
+    default: ""
   release-html-url:
     description: Override sparkle --link HTML URL (defaults to this repo's tag page)
     required: false
@@ -147,6 +154,7 @@ runs:
         TAG: ${{ inputs.tag }}
         ASSET_PREFIX: ${{ inputs.asset-prefix }}
         EXPORT_PATH: ${{ inputs.export-path }}
+        PUBLISHED_ZIP: ${{ inputs.zip }}
       run: |
         set -euo pipefail
 
@@ -156,21 +164,32 @@ runs:
           exit 1
         fi
 
-        app_path="$EXPORT_PATH/$APP_NAME"
-        if [[ ! -d "$app_path" ]]; then
-          echo "Missing exported app at $app_path"
-          exit 1
-        fi
-
-        # Safety net for callers running with notarize-app=false: the DMG
-        # ticket covers the same CDHash, and re-stapling is idempotent.
-        xcrun stapler staple "$app_path"
-        xcrun stapler validate "$app_path"
-
         zip_name="${ASSET_PREFIX}_${TAG}.zip"
         zip_path="build/$zip_name"
-        rm -f "$zip_path"
-        ditto -c -k --sequesterRsrc --keepParent "$app_path" "$zip_path"
+
+        if [[ -n "$PUBLISHED_ZIP" ]]; then
+          # The feed item's URL ends in the asset name.
+          if [[ "$(basename "$PUBLISHED_ZIP")" != "$zip_name" ]]; then
+            echo "::error::zip must be the published ${zip_name}, got: ${PUBLISHED_ZIP}"
+            exit 1
+          fi
+          mkdir -p build
+          [[ "$PUBLISHED_ZIP" -ef "$zip_path" ]] || cp "$PUBLISHED_ZIP" "$zip_path"
+        else
+          app_path="$EXPORT_PATH/$APP_NAME"
+          if [[ ! -d "$app_path" ]]; then
+            echo "Missing exported app at $app_path"
+            exit 1
+          fi
+
+          # Safety net for callers running with notarize-app=false: the DMG
+          # ticket covers the same CDHash, and re-stapling is idempotent.
+          xcrun stapler staple "$app_path"
+          xcrun stapler validate "$app_path"
+
+          rm -f "$zip_path"
+          ditto -c -k --sequesterRsrc --keepParent "$app_path" "$zip_path"
+        fi
 
         echo "zip-name=$zip_name" >> "$GITHUB_OUTPUT"
         echo "zip-path=$zip_path" >> "$GITHUB_OUTPUT"
@@ -323,8 +342,8 @@ runs:
         # 3.x betas was written as nothing.
         channel_of_tag() {
           case "$1" in
-            *-alpha.*|*-nightly.*) echo alpha ;;
-            *-beta.*|*-rc.*) echo beta ;;
+            *-alpha|*-alpha.*|*-nightly|*-nightly.*) echo alpha ;;
+            *-beta|*-beta.*|*-rc|*-rc.*) echo beta ;;
             *) echo stable ;;
           esac
         }

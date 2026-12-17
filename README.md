@@ -97,6 +97,10 @@ existing appcast already gives it; any other is dropped with a warning and gets
 no delta. A kept ZIP's notes from the appcast go beside it as its `.html`, so
 its item keeps them. `previous-release-count: "0"` downloads none.
 
+`zip` takes a ZIP already published for the tag, named like the asset, and
+signs it as it is instead of zipping `export-path`, so the feed item matches the
+published bytes.
+
 ## Repository upkeep actions
 
 These hold steps every app repo runs in the same form. Each repo keeps
