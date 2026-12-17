@@ -32,6 +32,9 @@ class ReleaseLineTest(unittest.TestCase):
             "3.0.0-beta.6": "beta/3",
             "3.0.0-alpha.13": "alpha/3",
             "3.0.0": "stable/3",
+            "3.0.2-beta": "beta/3",
+            "3.1.0-alpha": "alpha/3",
+            "3.0.0-rc": "beta/3",
         }
         for tag, line in cases.items():
             with self.subTest(tag=tag):
@@ -138,6 +141,58 @@ class PriorArchiveTest(unittest.TestCase):
             loop.index('[[ "$fetched" -ge "$PREVIOUS_COUNT" ]] && break'),
             loop.index('download_prior_zip "$release_tag"'),
         )
+
+
+def step_script(name):
+    text = ACTION.read_text()
+    step = text.index(f"    - name: {name}\n")
+    start = text.index("      run: |\n", step) + len("      run: |\n")
+    end = text.index("\n    - name:", start)
+    return "\n".join(line[8:] for line in text[start:end].splitlines())
+
+
+class PublishedZipTest(unittest.TestCase):
+    def package(self, root, published):
+        output = root / "output"
+        output.touch()
+        result = subprocess.run(
+            ["bash", "-c", step_script("Package notarized ZIP")],
+            cwd=root, capture_output=True, text=True,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "APP_NAME": "App.app",
+                "TAG": "2.0-beta",
+                "ASSET_PREFIX": "App",
+                "EXPORT_PATH": str(root / "no-export"),
+                "PUBLISHED_ZIP": str(published),
+                "GITHUB_OUTPUT": str(output),
+            },
+        )
+        return result, output.read_text()
+
+    def test_a_published_zip_is_signed_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            published = root / "download" / "App_2.0-beta.zip"
+            published.parent.mkdir()
+            published.write_bytes(b"published")
+
+            result, output = self.package(root, published)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "build/App_2.0-beta.zip").read_bytes(), b"published")
+            self.assertIn("zip-path=build/App_2.0-beta.zip", output)
+
+    def test_a_zip_with_another_name_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            published = root / "App_1.9.zip"
+            published.write_bytes(b"older")
+
+            result, _ = self.package(root, published)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / "build").exists())
 
 
 if __name__ == "__main__":
