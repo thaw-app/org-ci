@@ -215,6 +215,14 @@ on:
         required: false
         type: string
         default: ""
+      appcast-only:
+        description: >-
+          Push only the appcast of a tag already published on both releases,
+          signing the ZIP on the updates release as it is. Builds, uploads and
+          signs nothing else, and the feed item gets no deltas.
+        required: false
+        type: boolean
+        default: false
       dry-run:
         description: Produce and report every file; publish, sign and push nothing
         required: false
@@ -297,7 +305,8 @@ jobs:
           permission-contents: write
 
       # Refuse a tag that already shipped, unless a failed run published only the
-      # caller's release, with this build's DMG; then resume after it.
+      # caller's release, with this build's DMG; then resume after it. With
+      # appcast-only, require both releases published.
       - name: Refuse a published release
         id: guard
         if: ${{ !inputs.dry-run }}
@@ -307,6 +316,7 @@ jobs:
           UPDATES_REPO: ${{ inputs.sparkle && inputs.updates-repository || '' }}
           PUBLISH_RELEASE: ${{ inputs.publish-release }}
           DMG_DIGEST: ${{ inputs.dmg-digest }}
+          APPCAST_ONLY: ${{ inputs.appcast-only }}
         run: |
           set -euo pipefail
           # Its release would share the caller's tag and collide with the caller's own.
@@ -328,6 +338,23 @@ jobs:
             fi
             if [[ "$out" == "true" ]]; then state=draft; else state=published; fi
           }
+
+          if [[ "$APPCAST_ONLY" == "true" ]]; then
+            if [[ -z "$UPDATES_REPO" || "$PUBLISH_RELEASE" != "true" ]]; then
+              echo "::error::appcast-only needs sparkle, an updates-repository and publish-release"
+              exit 1
+            fi
+            release_state "$GITHUB_REPOSITORY" "$CALLER_TOKEN"
+            caller_state="$state"
+            release_state "$UPDATES_REPO" "$UPDATES_TOKEN"
+            if [[ "$caller_state" != published || "$state" != published ]]; then
+              echo "::error::appcast-only needs ${TAG} published on ${GITHUB_REPOSITORY} (${caller_state}) and ${UPDATES_REPO} (${state})"
+              exit 1
+            fi
+            echo "::notice::${TAG} is published on both releases; pushing only its appcast."
+            echo "resume=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # Its ZIP backs the live feed, so it is never rebuilt. After a failed
           # appcast push, push the run's appcast-<tag> artifact by hand.
@@ -377,6 +404,7 @@ jobs:
       # The artifacts, the provenance and the appcast are published under the
       # tag, so the tag has to name the commit the build job built.
       - name: Check the tag names the built commit
+        if: ${{ !inputs.appcast-only }}
         env:
           BUILT_COMMIT: ${{ inputs.commit }}
           TAG_COMMIT: ${{ steps.source.outputs.commit }}
@@ -397,13 +425,14 @@ jobs:
           changelog-paths: ${{ inputs.changelog-paths }}
 
       - name: Download the build
+        if: ${{ !inputs.appcast-only }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.build-artifact }}
           path: build
 
       - name: Download the provenance
-        if: inputs.provenance-artifact != ''
+        if: ${{ !inputs.appcast-only && inputs.provenance-artifact != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.provenance-artifact }}
@@ -412,6 +441,7 @@ jobs:
       # ditto made the app ZIP, so ditto restores its signature and ticket. The
       # digests are the attested ones; any other file would not match the provenance.
       - name: Unpack and check the build
+        if: ${{ !inputs.appcast-only }}
         env:
           APP_ZIP: ${{ inputs.app-zip-name }}
           DMG_DIGEST: ${{ inputs.dmg-digest }}
@@ -446,6 +476,26 @@ jobs:
             gh attestation verify "$SBOM_PATH" --bundle "build/${SBOM_BUNDLE}" \
               --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW"
           fi
+
+      # The ZIP the updates release already serves, checked like the build's app.
+      - name: Download the published ZIP
+        id: published-zip
+        if: inputs.appcast-only
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN || github.token }}
+          UPDATES_REPO: ${{ inputs.updates-repository }}
+          ASSET_PREFIX: ${{ inputs.asset-prefix }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/published-zip"
+          zip_name="${ASSET_PREFIX}_${TAG}.zip"
+          rm -rf "$dir"
+          mkdir -p "$dir/app"
+          gh release download "$TAG" --repo "$UPDATES_REPO" --pattern "$zip_name" --dir "$dir"
+          ditto -x -k "$dir/$zip_name" "$dir/app"
+          codesign -vvv --deep --strict "$dir/app/${APP_NAME}"
+          xcrun stapler validate "$dir/app/${APP_NAME}"
+          echo "path=$dir/$zip_name" >> "$GITHUB_OUTPUT"
 
       # generate_appcast drops the notes of prior archives it re-reads for
       # deltas; the appcast script can restore them from this copy.
@@ -493,6 +543,9 @@ jobs:
           release-html-url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
           release-notes: ${{ steps.notes.outputs.body }}
           publish-appcast: "false"
+          zip: ${{ steps.published-zip.outputs.path }}
+          # A published release takes no new assets, so no deltas either.
+          previous-release-count: ${{ inputs.appcast-only && '0' || '3' }}
 
       - name: Prepare appcast
         id: appcast
@@ -557,7 +610,7 @@ jobs:
       # The appcast's enclosures, a draft until Publish updates release below,
       # which runs after the caller's release and before the appcast.
       - name: Create updates GitHub Release (ZIP + deltas)
-        if: ${{ inputs.sparkle && inputs.updates-repository != '' && !inputs.dry-run }}
+        if: ${{ inputs.sparkle && inputs.updates-repository != '' && !inputs.dry-run && !inputs.appcast-only }}
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           # v3 ignores env GITHUB_TOKEN; the token input is required cross-repo.
@@ -693,7 +746,7 @@ jobs:
           echo "Published release ${TAG}${CATEGORY_SLUG:+, discussion in ${CATEGORY_SLUG}}"
 
       - name: Publish updates release
-        if: ${{ inputs.sparkle && inputs.updates-repository != '' && inputs.publish-release && !inputs.dry-run }}
+        if: ${{ inputs.sparkle && inputs.updates-repository != '' && inputs.publish-release && !inputs.dry-run && !inputs.appcast-only }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
           GH_REPO: ${{ inputs.updates-repository }}
