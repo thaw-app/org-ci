@@ -599,6 +599,7 @@ Inputs:
 | `publish-appcast` | no | Push the appcast once the release is published, default `true` |
 | `discussion-category` | no | Open a release discussion in this category when publishing |
 | `release-app-client-id` | no | Client ID of a GitHub App installed on `updates-repository` and `appcast-repository`; its token replaces `UPDATES_GITHUB_TOKEN` |
+| `appcast-only` | no | For a tag already published on both releases: sign the ZIP its updates release serves and push the appcast. No build, upload or deltas, so the build inputs are unused. Needs `publish-release` |
 | `dry-run` | no | Produce and report every file, publish nothing |
 
 Secrets, matched by name through `secrets: inherit`:
