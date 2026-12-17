@@ -528,7 +528,7 @@ jobs:
       - name: Sparkle ZIP and appcast
         id: sparkle
         if: inputs.sparkle
-        uses: thaw-app/org-ci/actions/sparkle-release@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
+        uses: thaw-app/org-ci/actions/sparkle-release@80f780ebfc10efa53445ddf174f890e702e38522
         with:
           tag: ${{ inputs.tag }}
           channel: ${{ inputs.channel }}
