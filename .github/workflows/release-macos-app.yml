@@ -611,7 +611,7 @@ jobs:
       # which runs after the caller's release and before the appcast.
       - name: Create updates GitHub Release (ZIP + deltas)
         if: ${{ inputs.sparkle && inputs.updates-repository != '' && !inputs.dry-run && !inputs.appcast-only }}
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # v3 ignores env GITHUB_TOKEN; the token input is required cross-repo.
           token: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
@@ -675,7 +675,7 @@ jobs:
 
       - name: Create GitHub Release
         if: ${{ !inputs.dry-run && steps.guard.outputs.resume != 'true' }}
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # softprops v3 uses the token input (env GITHUB_TOKEN is ignored).
           token: ${{ github.token }}
