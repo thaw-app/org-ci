@@ -323,7 +323,8 @@ jobs:
             fi
             # sparkle-release extends the feed it reads there. Published anywhere
             # else, the variant's feed would lose its earlier releases.
-            if ! same "$FEED" "$FEED_READ"; then
+            # Unlike a repository's name, a branch's is case-sensitive.
+            if ! same "${FEED%@*}" "${FEED_READ%@*}" || [[ "${FEED##*@}" != "${FEED_READ##*@}" ]]; then
               echo "::error::A variant's feed must be served from ${FEED_READ}, got: ${FEED}"
               exit 1
             fi
@@ -667,7 +668,7 @@ jobs:
       - name: Sparkle ZIP and appcast
         id: sparkle
         if: inputs.sparkle
-        uses: thaw-app/org-ci/actions/sparkle-release@da1c7130c82df6a76d924e38c5ca4ab3b3728594
+        uses: thaw-app/org-ci/actions/sparkle-release@99db28050964f087e74f331a4046ae474a3af761
         with:
           tag: ${{ inputs.tag }}
           channel: ${{ inputs.channel }}
@@ -691,7 +692,7 @@ jobs:
       - name: Variant's Sparkle ZIP and appcast
         id: variant-sparkle
         if: ${{ inputs.sparkle && inputs.variant-asset-prefix != '' }}
-        uses: thaw-app/org-ci/actions/sparkle-release@da1c7130c82df6a76d924e38c5ca4ab3b3728594
+        uses: thaw-app/org-ci/actions/sparkle-release@99db28050964f087e74f331a4046ae474a3af761
         with:
           tag: ${{ inputs.tag }}
           channel: ${{ inputs.channel }}

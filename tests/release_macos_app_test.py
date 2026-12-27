@@ -149,6 +149,8 @@ class ReadVariantTest(StepTest):
             "the same DMG in another case": ({**good, "dmg-name": "app.dmg"}, {}),
             "the main feed in another case": (good, {"VARIANT_APPCAST_FILE": "Appcast.xml"}),
             "a feed on another branch": (good, {"FEED": "o/updates@feeds"}),
+            "a feed on a branch of another case": (good, {"FEED": "o/updates@GH-PAGES"}),
+            "a feed in another repository": (good, {"FEED": "o/other@gh-pages"}),
             "no feed": (good, {"VARIANT_APPCAST_FILE": ""}),
             "the main feed": (good, {"VARIANT_APPCAST_FILE": "appcast.xml"}),
         }
