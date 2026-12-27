@@ -123,6 +123,14 @@ variant needs a feed of its own:
 - Publish each `appcast-path` under its own `destination-path`. The app picks
   its feed.
 
+`release-macos-app.yml` does the last two for you when it gets the second build:
+
+```yaml
+      variant-build: ${{ toJSON(needs.build-arm64.outputs) }}
+      variant-asset-prefix: MyApp-arm64
+      variant-appcast-file: appcast-arm64.xml
+```
+
 ## Repository upkeep actions
 
 These hold steps every app repo runs in the same form. Each repo keeps
@@ -606,6 +614,11 @@ Inputs:
 | `appcast-title` | no | Title of a new appcast; empty uses `asset-prefix` |
 | `commit`, `build-artifact`, `app-zip-name`, `dmg-name`, `dmg-digest`, `sbom-name`, `sbom-digest` | yes | The build workflow's outputs of the same names; the tag must name `commit` |
 | `provenance-artifact`, `dmg-bundle-name`, `sbom-bundle-name` | no | The build's provenance artifact and bundle names; required unless `dry-run` |
+| `variant-build` | no | A second build of the same commit to publish on the same release, as `toJSON(needs.<job>.outputs)`; see [An app with two variants](#an-app-with-two-variants) |
+| `variant-asset-prefix` | no | The `asset-prefix` of that build. Empty publishes one build |
+| `variant-appcast-file` | no | The variant's own feed; needed with a variant when `sparkle` is on. It must be served from `gh-pages` of `updates-repository` |
+| `variant-appcast-url` | no | Its live URL, for the dry run's diff |
+| `delta-match-binary` | no | Passed to `sparkle-release`; see [Delta updates](#delta-updates) |
 | `release-notes` | no | Notes override; empty reads the changelog, and GitHub generates them when it has no section for the tag |
 | `changelog-paths` | no | Changelog files to look in, one per line, default `CHANGELOG.md` |
 | `sparkle` | no | Default `true`. Off ships the DMG alone |

@@ -197,6 +197,59 @@ class PublishedZipTest(unittest.TestCase):
             self.assertFalse((root / "build").exists())
 
 
+class LoadAppcastTest(unittest.TestCase):
+    def load(self, gh, feed_repo="o/updates"):
+        """The step from the read of the feed to the guard that fetches prior ZIPs."""
+        text = ACTION.read_text()
+        start = text.index("        load_appcast() {")
+        end = text.index("        download_prior_zip() {", start)
+        guard = next(line for line in text[end:].splitlines() if "$appcast_loaded" in line)
+        source = "\n".join(line[8:] for line in [*text[start:end].splitlines(), guard, "          echo prior ZIPs", "        fi"])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "gh").write_text(f'#!/bin/bash\necho "$GH_TOKEN $*" >> "{root}/gh.log"\n{gh}\n')
+            (root / "gh").chmod(0o755)
+            result = subprocess.run(
+                ["bash", "-c", "set -euo pipefail\n" + source], capture_output=True, text=True,
+                env={
+                    "PATH": f"{root}:/usr/bin:/bin", "RUNNER_TEMP": folder, "pages": folder,
+                    "FEED_REPO": feed_repo, "CALLER_REPO": "o/r", "APPCAST_FILE": "appcast-arm64.xml",
+                    "APPCAST_TITLE": "App", "GH_TOKEN": "own", "UPDATES_TOKEN": "updates",
+                },
+            )
+            return result, (root / "appcast.xml").read_text(), (root / "gh.log").read_text()
+
+    def test_an_existing_feed_is_read_with_the_token_of_its_repository(self):
+        for repo, token in {"o/updates": "updates", "o/r": "own"}.items():
+            with self.subTest(repo=repo):
+                result, feed, log = self.load("echo '<rss>old</rss>'", repo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(feed, "<rss>old</rss>\n")
+                self.assertIn("prior ZIPs", result.stdout)
+                self.assertTrue(log.startswith(f"{token} api "), log)
+                self.assertIn(f"repos/{repo}/contents/appcast-arm64.xml?ref=gh-pages", log)
+
+    def test_a_missing_feed_starts_empty(self):
+        result, feed, _ = self.load("""echo '{"status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("<title>App</title>", feed)
+        self.assertNotIn("404", feed)
+        self.assertNotIn("prior ZIPs", result.stdout)
+
+    def test_a_feed_that_cannot_be_read_stops_the_release(self):
+        cases = {
+            "a server error": "echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1",
+            "no network": "echo 'error connecting to api.github.com' >&2; exit 1",
+            "an empty answer": "exit 0",
+        }
+        for name, gh in cases.items():
+            with self.subTest(name=name):
+                result, feed, _ = self.load(gh)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::Could not read appcast-arm64.xml from o/updates@gh-pages", result.stdout)
+                self.assertNotIn("<rss", feed)
+
+
 class DeltaMatchBinaryTest(unittest.TestCase):
     TOOL = "Contents/Resources/bin/tool"
 

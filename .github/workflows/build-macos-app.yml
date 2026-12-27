@@ -337,9 +337,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           # Syft pinned by version and archive digest; bump both from the
           # release's syft_<version>_checksums.txt.
-          SYFT_VERSION: 1.42.3
-          SYFT_SHA256_DARWIN_ARM64: d71ee7db2be0fe2e96f679fd9d69ef04274cc86c8604707797080a21070b3f32
-          SYFT_SHA256_DARWIN_AMD64: c00d01b7c43504708c8922d643d1cbaefa62ca8876baa4d2c2cf4c3be43707a9
+          SYFT_VERSION: 1.58.0
+          SYFT_SHA256_DARWIN_ARM64: 24818be31c9473ad791e80802412e0942da8a2747facb53432b0c3053a699053
+          SYFT_SHA256_DARWIN_AMD64: 2c9a9b71cc4437e3cf32a4f1ff05867cb4afc8a8f7fa93ee1dc4dcd6de632cc4
         run: |
           set -euo pipefail
           if [[ ! "$ASSET_PREFIX" =~ ^[A-Za-z0-9._-]+$ ]]; then
