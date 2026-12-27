@@ -54,9 +54,9 @@ inputs:
   delta-match-binary:
     description: >-
       Path inside the .app of a large executable, for example
-      Contents/Resources/bin/tool. A prior ZIP that carries another build of it
-      gets no delta, because that delta is slow to make and nearly as large as
-      the ZIP. Empty compares nothing.
+      Contents/Resources/bin/tool, and not a symlink to it. A prior ZIP that
+      carries another build of it gets no delta, because that delta is slow to
+      make and nearly as large as the ZIP. Empty compares nothing.
     required: false
     default: ""
   publish-appcast:
@@ -535,8 +535,10 @@ runs:
         # The Mach-O UUIDs of a file in a ZIP, one per architecture. Signing the
         # file again keeps them, so they tell a new build from a new signature.
         binary_uuids() {
-          local copy="$RUNNER_TEMP/delta-match-binary"
-          unzip -p "$1" "$APP_NAME/$DELTA_MATCH_BINARY" > "$copy" 2>/dev/null || true
+          local copy="$RUNNER_TEMP/delta-match-binary" member
+          # unzip reads the member's name as a pattern.
+          member="$(sed 's/[][*?\\]/\\&/g' <<< "$APP_NAME/$DELTA_MATCH_BINARY")"
+          unzip -p "$1" "$member" > "$copy" 2>/dev/null || true
           { xcrun dwarfdump --uuid "$copy" 2>/dev/null || true; } | awk '$1 == "UUID:" { print $2, $3 }' | sort
           rm -f "$copy"
         }
@@ -588,8 +590,11 @@ runs:
             name="$(basename "$delta")"
             renamed="${ASSET_PREFIX}_${name#"$app"}"
             mv "$delta" "$SPARKLE_ARCHIVES/$renamed"
-            OLD_URL="${download_prefix}${name// /%20}" NEW_URL="${download_prefix}${renamed}" \
-              perl -i -pe 's#url="\Q$ENV{OLD_URL}\E"#url="$ENV{NEW_URL}"#g' "$SPARKLE_PAGES/appcast.xml"
+            # Sparkle percent-encodes the name in the link.
+            OLD_NAME="$name" DOWNLOAD_PREFIX="$download_prefix" NEW_NAME="$renamed" perl -i -pe '
+              BEGIN { ($old = $ENV{OLD_NAME}) =~ s/([^A-Za-z0-9._~!\$()*+,=:@-])/sprintf("%%%02X", ord $1)/ge }
+              s#url="\Q$ENV{DOWNLOAD_PREFIX}$old\E"#url="$ENV{DOWNLOAD_PREFIX}$ENV{NEW_NAME}"#g
+            ' "$SPARKLE_PAGES/appcast.xml"
             if ! grep -qF "url=\"${download_prefix}${renamed}\"" "$SPARKLE_PAGES/appcast.xml"; then
               echo "::error::The appcast has no link to ${renamed}"
               return 1

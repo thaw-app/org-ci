@@ -208,9 +208,9 @@ class DeltaMatchBinaryTest(unittest.TestCase):
 
     def archive(self, path, content):
         with zipfile.ZipFile(path, "w") as archive:
-            archive.writestr("My App.app/Contents/Info.plist", "")
+            archive.writestr("My App [Beta].app/Contents/Info.plist", "")
             if content is not None:
-                archive.writestr(f"My App.app/{self.TOOL}", content)
+                archive.writestr(f"My App [Beta].app/{self.TOOL}", content)
 
     def drop(self, root, binary=TOOL):
         script = "set -euo pipefail\n" + shell_function("drop_changed_priors", first="binary_uuids")
@@ -221,7 +221,7 @@ class DeltaMatchBinaryTest(unittest.TestCase):
                 "RUNNER_TEMP": str(root),
                 "SPARKLE_ARCHIVES": str(root / "archives"),
                 "ZIP_PATH": str(root / "archives/App_3.0.zip"),
-                "APP_NAME": "My App.app",
+                "APP_NAME": "My App [Beta].app",
                 "DELTA_MATCH_BINARY": binary,
             },
         )
@@ -268,7 +268,7 @@ class DeltaNameTest(unittest.TestCase):
     PREFIX = "https://github.com/o/r/releases/download/3.0/"
 
     def rename(self, root, asset_prefix, appcast):
-        (root / "My App3-2.delta").touch()
+        (root / "Mi Café3-2.delta").touch()
         (root / "appcast.xml").write_text(appcast)
         script = "set -euo pipefail\n" + shell_function("name_deltas_after_prefix")
         return subprocess.run(
@@ -277,17 +277,17 @@ class DeltaNameTest(unittest.TestCase):
                 "PATH": "/usr/bin:/bin",
                 "SPARKLE_ARCHIVES": str(root),
                 "SPARKLE_PAGES": str(root),
-                "APP_NAME": "My App.app",
+                "APP_NAME": "Mi Café.app",
                 "ASSET_PREFIX": asset_prefix,
                 "download_prefix": self.PREFIX,
             },
         )
 
     def test_deltas_take_the_asset_prefix_and_older_links_stay(self):
-        older = 'url="https://github.com/o/r/releases/download/2.0/My%20App2-1.delta"'
+        older = 'url="https://github.com/o/r/releases/download/2.0/Mi%20Caf%C3%A92-1.delta"'
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            result = self.rename(root, "App-arm64", f'<a url="{self.PREFIX}My%20App3-2.delta"/><b {older}/>')
+            result = self.rename(root, "App-arm64", f'<a url="{self.PREFIX}Mi%20Caf%C3%A93-2.delta"/><b {older}/>')
 
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual([path.name for path in root.glob("*.delta")], ["App-arm64_3-2.delta"])
@@ -298,10 +298,10 @@ class DeltaNameTest(unittest.TestCase):
     def test_a_prefix_that_is_the_app_name_changes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            result = self.rename(root, "My App", "<a/>")
+            result = self.rename(root, "Mi Café", "<a/>")
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue((root / "My App3-2.delta").exists())
+            self.assertTrue((root / "Mi Café3-2.delta").exists())
 
     def test_a_delta_the_appcast_does_not_link_fails(self):
         with tempfile.TemporaryDirectory() as folder:
