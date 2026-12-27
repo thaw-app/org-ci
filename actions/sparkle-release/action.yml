@@ -32,15 +32,13 @@ inputs:
     default: appcast.xml
   sparkle-version:
     description: Sparkle tools version (must match Package.resolved)
-    required: false
-    default: "2.9.3"
+    required: true
   sparkle-sha256:
     description: >-
       SHA-256 of Sparkle-<version>.tar.xz. Bump together with sparkle-version.
       generate_appcast runs with the EdDSA private key, so this archive is in
       the update-signing trust path and must not be fetched unverified.
-    required: false
-    default: 74a07da821f92b79310009954c0e15f350173374a3abe39095b4fc5096916be6
+    required: true
   sparkle-private-key:
     description: EdDSA private key contents matching SUPublicEDKey
     required: true
@@ -59,14 +57,6 @@ inputs:
       make and nearly as large as the ZIP. Empty compares nothing.
     required: false
     default: ""
-  publish-appcast:
-    description: >-
-      Removed. Publishing now lives in actions/publish-file-to-branch so the
-      clone/commit/retry logic has one implementation and callers can push to
-      more than one feed. Pass the appcast-path output to that action. Setting
-      this to "true" fails rather than silently not publishing.
-    required: false
-    default: "false"
   export-path:
     description: Directory containing the exported .app. Unused with zip
     required: false
@@ -132,22 +122,9 @@ runs:
       env:
         UPDATES_REPO: ${{ inputs.updates-repository }}
         UPDATES_TOKEN: ${{ inputs.updates-token }}
-        PUBLISH_APPCAST: ${{ inputs.publish-appcast }}
         CALLER_REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
-
-        # Unconditional: an omitted input is indistinguishable from an
-        # explicit "false", so the removed default needs a notice either way.
-        echo "::notice::sparkle-release no longer publishes the appcast. \
-        Push the appcast-path output with actions/publish-file-to-branch."
-
-        if [[ "$PUBLISH_APPCAST" == "true" ]]; then
-          echo "publish-appcast was removed from sparkle-release."
-          echo "Publish the appcast-path output with:"
-          echo "  uses: thaw-app/org-ci/actions/publish-file-to-branch@<sha>"
-          exit 1
-        fi
 
         if [[ -n "$UPDATES_REPO" ]]; then
           feed_repo="$UPDATES_REPO"

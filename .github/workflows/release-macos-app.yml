@@ -681,7 +681,6 @@ jobs:
           updates-token: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
           release-html-url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
           release-notes: ${{ steps.notes.outputs.body }}
-          publish-appcast: "false"
           zip: ${{ steps.published-zip.outputs.path }}
           # A published release takes no new assets, so no deltas either.
           previous-release-count: ${{ inputs.appcast-only && '0' || '3' }}
