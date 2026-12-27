@@ -286,27 +286,31 @@ runs:
           head -n 5 "$archives/$html_name" || true
         fi
 
-        feed_token="${UPDATES_TOKEN:-$GH_TOKEN}"
-        appcast_loaded=false
-
-        if [[ "$FEED_REPO" == "$CALLER_REPO" ]]; then
-          git fetch origin gh-pages:gh-pages 2>/dev/null || true
-          if git show "origin/gh-pages:${APPCAST_FILE}" > "$pages/appcast.xml" 2>/dev/null \
-            || git show "gh-pages:${APPCAST_FILE}" > "$pages/appcast.xml" 2>/dev/null; then
-            echo "Loaded existing appcast from ${FEED_REPO}@gh-pages"
-            appcast_loaded=true
+        # Fails when there is no feed yet. Any other failure stops the run: an
+        # empty feed published over the real one would drop its releases.
+        load_appcast() {
+          local token="$GH_TOKEN" errors="$RUNNER_TEMP/appcast-read.err"
+          if [[ "$FEED_REPO" != "$CALLER_REPO" ]]; then
+            token="${UPDATES_TOKEN:-$GH_TOKEN}"
           fi
-        else
-          if GH_TOKEN="$feed_token" gh api \
+          # Raw, because the JSON form leaves content empty above 1 MB.
+          if GH_TOKEN="$token" gh api -H "Accept: application/vnd.github.raw" \
             "repos/${FEED_REPO}/contents/${APPCAST_FILE}?ref=gh-pages" \
-            --jq .content 2>/dev/null | base64 -d > "$pages/appcast.xml" \
-            && [[ -s "$pages/appcast.xml" ]]; then
+            > "$pages/appcast.xml" 2> "$errors" && [[ -s "$pages/appcast.xml" ]]; then
             echo "Loaded existing appcast from ${FEED_REPO}@gh-pages"
-            appcast_loaded=true
+            return 0
           fi
-        fi
+          if grep -q 'HTTP 404' "$errors"; then
+            return 1
+          fi
+          cat "$errors"
+          echo "::error::Could not read ${APPCAST_FILE} from ${FEED_REPO}@gh-pages"
+          exit 1
+        }
 
-        if [[ "$appcast_loaded" != true ]]; then
+        appcast_loaded=true
+        if ! load_appcast; then
+          appcast_loaded=false
           title_escaped=$(
             printf '%s' "$APPCAST_TITLE" \
               | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
