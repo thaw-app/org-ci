@@ -94,6 +94,38 @@ on:
         required: false
         type: string
         default: ""
+      variant-build:
+        description: >-
+          Outputs of a second build-macos-app.yml job of the same commit, as
+          toJSON(needs.<job>.outputs), to publish on the same release: an Apple
+          silicon build next to the universal one. Needs variant-asset-prefix.
+        required: false
+        type: string
+        default: ""
+      variant-asset-prefix:
+        description: >-
+          asset-prefix the variant was built with, for example App-arm64. Empty
+          publishes one build.
+        required: false
+        type: string
+        default: ""
+      variant-appcast-file:
+        description: >-
+          File on appcast-branch that is the variant's own feed, for example
+          appcast-arm64.xml. Needed with a variant when sparkle is on.
+        required: false
+        type: string
+        default: ""
+      variant-appcast-url:
+        description: URL of the variant's live appcast, for the dry run's diff
+        required: false
+        type: string
+        default: ""
+      delta-match-binary:
+        description: Passed to sparkle-release, which makes no delta from a release with another build of it
+        required: false
+        type: string
+        default: ""
       release-notes:
         description: >-
           Release notes (Markdown or HTML) for the release body and the appcast
@@ -263,6 +295,67 @@ jobs:
       SBOM_PATH: build/${{ inputs.sbom-name }}
       APPCAST_REPOSITORY: ${{ inputs.appcast-repository || github.repository }}
     steps:
+      - name: Read the variant's build
+        id: variant
+        if: inputs.variant-asset-prefix != '' || inputs.variant-build != ''
+        env:
+          VARIANT_BUILD: ${{ inputs.variant-build }}
+          VARIANT_PREFIX: ${{ inputs.variant-asset-prefix }}
+          VARIANT_APPCAST_FILE: ${{ inputs.variant-appcast-file }}
+          ASSET_PREFIX: ${{ inputs.asset-prefix }}
+          COMMIT: ${{ inputs.commit }}
+          SPARKLE: ${{ inputs.sparkle }}
+          FEED: ${{ inputs.appcast-repository || github.repository }}@${{ inputs.appcast-branch }}
+          FEED_READ: ${{ inputs.updates-repository || github.repository }}@gh-pages
+          APPCAST_ONLY: ${{ inputs.appcast-only }}
+        run: |
+          set -euo pipefail
+          # Names that differ only in case are one file on the runner's disk.
+          same() { [[ "$(tr '[:upper:]' '[:lower:]' <<< "$1")" == "$(tr '[:upper:]' '[:lower:]' <<< "$2")" ]]; }
+          if [[ ! "$VARIANT_PREFIX" =~ ^[A-Za-z0-9._-]+$ ]] || same "$VARIANT_PREFIX" "$ASSET_PREFIX"; then
+            echo "::error::A variant needs a variant-asset-prefix that is file-name safe and not ${ASSET_PREFIX}, got: ${VARIANT_PREFIX}"
+            exit 1
+          fi
+          if [[ "$SPARKLE" == "true" ]]; then
+            if [[ ! "$VARIANT_APPCAST_FILE" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.xml$ ]] || same "$VARIANT_APPCAST_FILE" appcast.xml; then
+              echo "::error::A variant needs a variant-appcast-file of its own ending in .xml, got: ${VARIANT_APPCAST_FILE}"
+              exit 1
+            fi
+            # sparkle-release extends the feed it reads there. Published anywhere
+            # else, the variant's feed would lose its earlier releases.
+            if ! same "$FEED" "$FEED_READ"; then
+              echo "::error::A variant's feed must be served from ${FEED_READ}, got: ${FEED}"
+              exit 1
+            fi
+          fi
+          # No build ran, so there is nothing to read.
+          [[ "$APPCAST_ONLY" != "true" ]] || exit 0
+
+          for key in commit artifact-name app-zip-name dmg-name dmg-digest sbom-name sbom-digest \
+                     provenance-artifact-name dmg-bundle-name sbom-bundle-name; do
+            value="$(jq -r --arg key "$key" '.[$key] // ""' <<< "$VARIANT_BUILD")"
+            # Only the attest job's outputs may be empty, on a dry run.
+            if [[ ! "$value" =~ ^[A-Za-z0-9._:\ -]*$ ]] \
+              || [[ -z "$value" && "$key" != provenance-artifact-name && "$key" != *-bundle-name ]]; then
+              echo "::error::variant-build has no usable ${key}: ${value}"
+              exit 1
+            fi
+            echo "${key}=${value}" >> "$GITHUB_OUTPUT"
+            case "$key" in
+              commit) variant_commit="$value" ;;
+              dmg-name) variant_dmg="$value" ;;
+              sbom-name) variant_sbom="$value" ;;
+            esac
+          done
+          if [[ "$variant_commit" != "$COMMIT" ]]; then
+            echo "::error::The variant was built from ${variant_commit}, not from ${COMMIT}"
+            exit 1
+          fi
+          if same "$variant_dmg" "$DMG_NAME" || same "$variant_sbom" "$SBOM_NAME"; then
+            echo "::error::The variant has the same DMG or SBOM name as the main build: ${variant_dmg}, ${variant_sbom}"
+            exit 1
+          fi
+
       # The App's token reaches only the repositories this release writes to
       # besides the caller's, and replaces UPDATES_GITHUB_TOKEN wherever it is used.
       - name: Name the updates repositories
@@ -316,6 +409,8 @@ jobs:
           UPDATES_REPO: ${{ inputs.sparkle && inputs.updates-repository || '' }}
           PUBLISH_RELEASE: ${{ inputs.publish-release }}
           DMG_DIGEST: ${{ inputs.dmg-digest }}
+          VARIANT_DMG_NAME: ${{ steps.variant.outputs.dmg-name }}
+          VARIANT_DMG_DIGEST: ${{ steps.variant.outputs.dmg-digest }}
           APPCAST_ONLY: ${{ inputs.appcast-only }}
         run: |
           set -euo pipefail
@@ -377,14 +472,21 @@ jobs:
           fi
           dir="$RUNNER_TEMP/published-checksum"
           rm -rf "$dir"
-          if ! GH_TOKEN="$CALLER_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --pattern "${DMG_NAME}.sha256" --dir "$dir"; then
-            echo "::error::${TAG} is already published and its DMG checksum could not be read. Release it under a new tag instead."
-            exit 1
-          fi
-          if [[ "sha256:$(awk '{ print $1; exit }' "$dir/${DMG_NAME}.sha256")" != "$DMG_DIGEST" ]]; then
-            echo "::error::${TAG} is already published with another build's DMG. Release it under a new tag instead."
-            exit 1
+          check_published_dmg() {
+            local dmg="$1" digest="$2"
+            if ! GH_TOKEN="$CALLER_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+                --pattern "${dmg}.sha256" --dir "$dir"; then
+              echo "::error::${TAG} is already published and the checksum of ${dmg} could not be read. Release it under a new tag instead."
+              exit 1
+            fi
+            if [[ "sha256:$(awk '{ print $1; exit }' "$dir/${dmg}.sha256")" != "$digest" ]]; then
+              echo "::error::${TAG} is already published with another build's ${dmg}. Release it under a new tag instead."
+              exit 1
+            fi
+          }
+          check_published_dmg "$DMG_NAME" "$DMG_DIGEST"
+          if [[ -n "$VARIANT_DMG_NAME" ]]; then
+            check_published_dmg "$VARIANT_DMG_NAME" "$VARIANT_DMG_DIGEST"
           fi
           echo "::notice::${TAG} is already published with this build; publishing the updates release and the appcast."
           echo "resume=true" >> "$GITHUB_OUTPUT"
@@ -438,6 +540,21 @@ jobs:
           name: ${{ inputs.provenance-artifact }}
           path: build
 
+      # A folder of its own: both builds name their app ZIP after the app.
+      - name: Download the variant's build
+        if: ${{ !inputs.appcast-only && inputs.variant-asset-prefix != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.variant.outputs.artifact-name }}
+          path: build-variant
+
+      - name: Download the variant's provenance
+        if: ${{ !inputs.appcast-only && steps.variant.outputs.provenance-artifact-name != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.variant.outputs.provenance-artifact-name }}
+          path: build-variant
+
       # ditto made the app ZIP, so ditto restores its signature and ticket. The
       # digests are the attested ones; any other file would not match the provenance.
       - name: Unpack and check the build
@@ -448,33 +565,49 @@ jobs:
           SBOM_DIGEST: ${{ inputs.sbom-digest }}
           DMG_BUNDLE: ${{ inputs.dmg-bundle-name }}
           SBOM_BUNDLE: ${{ inputs.sbom-bundle-name }}
+          VARIANT_PREFIX: ${{ inputs.variant-asset-prefix }}
+          VARIANT_APP_ZIP: ${{ steps.variant.outputs.app-zip-name }}
+          VARIANT_DMG_NAME: ${{ steps.variant.outputs.dmg-name }}
+          VARIANT_DMG_DIGEST: ${{ steps.variant.outputs.dmg-digest }}
+          VARIANT_SBOM_NAME: ${{ steps.variant.outputs.sbom-name }}
+          VARIANT_SBOM_DIGEST: ${{ steps.variant.outputs.sbom-digest }}
+          VARIANT_DMG_BUNDLE: ${{ steps.variant.outputs.dmg-bundle-name }}
+          VARIANT_SBOM_BUNDLE: ${{ steps.variant.outputs.sbom-bundle-name }}
           DRY_RUN: ${{ inputs.dry-run }}
           GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: thaw-app/org-ci/.github/workflows/build-macos-app.yml
         run: |
           set -euo pipefail
-          ls -la build
-          rm -rf build/Export
-          mkdir -p build/Export
-          ditto -x -k "build/${APP_ZIP}" build/Export
-          test -d "build/Export/${APP_NAME}"
-          codesign -vvv --deep --strict "build/Export/${APP_NAME}"
-          xcrun stapler validate "build/Export/${APP_NAME}"
+          check_build() {
+            local dir="$1" app_zip="$2" dmg="$3" dmg_digest="$4" sbom="$5" sbom_digest="$6" dmg_bundle="$7" sbom_bundle="$8"
+            ls -la "$dir"
+            rm -rf "$dir/Export"
+            mkdir -p "$dir/Export"
+            ditto -x -k "$dir/$app_zip" "$dir/Export"
+            test -d "$dir/Export/${APP_NAME}"
+            codesign -vvv --deep --strict "$dir/Export/${APP_NAME}"
+            xcrun stapler validate "$dir/Export/${APP_NAME}"
 
-          (cd build && shasum -a 256 -c "${DMG_NAME}.sha256" && shasum -a 256 -c "${SBOM_NAME}.sha256")
-          test "sha256:$(shasum -a 256 "build/${DMG_NAME}" | awk '{print $1}')" = "$DMG_DIGEST"
-          test "sha256:$(shasum -a 256 "build/${SBOM_NAME}" | awk '{print $1}')" = "$SBOM_DIGEST"
-          if [[ "$DRY_RUN" != "true" ]]; then
-            if [[ -z "$DMG_BUNDLE" || -z "$SBOM_BUNDLE" ]]; then
-              echo "::error::The build carries no attestation bundles. Build with attest on, or run a dry run."
-              exit 1
+            (cd "$dir" && shasum -a 256 -c "${dmg}.sha256" && shasum -a 256 -c "${sbom}.sha256")
+            test "sha256:$(shasum -a 256 "$dir/$dmg" | awk '{print $1}')" = "$dmg_digest"
+            test "sha256:$(shasum -a 256 "$dir/$sbom" | awk '{print $1}')" = "$sbom_digest"
+            if [[ "$DRY_RUN" != "true" ]]; then
+              if [[ -z "$dmg_bundle" || -z "$sbom_bundle" ]]; then
+                echo "::error::The build of ${dmg} carries no attestation bundles. Build with attest on, or run a dry run."
+                exit 1
+              fi
+              # The bundles go on the release, so they have to be for these files,
+              # built from this repository by the build workflow.
+              gh attestation verify "$dir/$dmg" --bundle "$dir/$dmg_bundle" \
+                --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW"
+              gh attestation verify "$dir/$sbom" --bundle "$dir/$sbom_bundle" \
+                --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW"
             fi
-            # The bundles go on the release, so they have to be for these files,
-            # built from this repository by the build workflow.
-            gh attestation verify "build/${DMG_NAME}" --bundle "build/${DMG_BUNDLE}" \
-              --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW"
-            gh attestation verify "$SBOM_PATH" --bundle "build/${SBOM_BUNDLE}" \
-              --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW"
+          }
+          check_build build "$APP_ZIP" "$DMG_NAME" "$DMG_DIGEST" "$SBOM_NAME" "$SBOM_DIGEST" "$DMG_BUNDLE" "$SBOM_BUNDLE"
+          if [[ -n "$VARIANT_PREFIX" ]]; then
+            check_build build-variant "$VARIANT_APP_ZIP" "$VARIANT_DMG_NAME" "$VARIANT_DMG_DIGEST" \
+              "$VARIANT_SBOM_NAME" "$VARIANT_SBOM_DIGEST" "$VARIANT_DMG_BUNDLE" "$VARIANT_SBOM_BUNDLE"
           fi
 
       # The ZIP the updates release already serves, checked like the build's app.
@@ -485,17 +618,23 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN || github.token }}
           UPDATES_REPO: ${{ inputs.updates-repository }}
           ASSET_PREFIX: ${{ inputs.asset-prefix }}
+          VARIANT_PREFIX: ${{ inputs.variant-asset-prefix }}
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/published-zip"
-          zip_name="${ASSET_PREFIX}_${TAG}.zip"
-          rm -rf "$dir"
-          mkdir -p "$dir/app"
-          gh release download "$TAG" --repo "$UPDATES_REPO" --pattern "$zip_name" --dir "$dir"
-          ditto -x -k "$dir/$zip_name" "$dir/app"
-          codesign -vvv --deep --strict "$dir/app/${APP_NAME}"
-          xcrun stapler validate "$dir/app/${APP_NAME}"
-          echo "path=$dir/$zip_name" >> "$GITHUB_OUTPUT"
+          download_zip() {
+            local output="$1" zip_name="${2}_${TAG}.zip" dir="$RUNNER_TEMP/published-zip/$2"
+            rm -rf "$dir"
+            mkdir -p "$dir/app"
+            gh release download "$TAG" --repo "$UPDATES_REPO" --pattern "$zip_name" --dir "$dir"
+            ditto -x -k "$dir/$zip_name" "$dir/app"
+            codesign -vvv --deep --strict "$dir/app/${APP_NAME}"
+            xcrun stapler validate "$dir/app/${APP_NAME}"
+            echo "${output}=$dir/$zip_name" >> "$GITHUB_OUTPUT"
+          }
+          download_zip path "$ASSET_PREFIX"
+          if [[ -n "$VARIANT_PREFIX" ]]; then
+            download_zip variant-path "$VARIANT_PREFIX"
+          fi
 
       # generate_appcast drops the notes of prior archives it re-reads for
       # deltas; the appcast script can restore them from this copy.
@@ -528,7 +667,7 @@ jobs:
       - name: Sparkle ZIP and appcast
         id: sparkle
         if: inputs.sparkle
-        uses: thaw-app/org-ci/actions/sparkle-release@80f780ebfc10efa53445ddf174f890e702e38522
+        uses: thaw-app/org-ci/actions/sparkle-release@da1c7130c82df6a76d924e38c5ca4ab3b3728594
         with:
           tag: ${{ inputs.tag }}
           channel: ${{ inputs.channel }}
@@ -546,6 +685,32 @@ jobs:
           zip: ${{ steps.published-zip.outputs.path }}
           # A published release takes no new assets, so no deltas either.
           previous-release-count: ${{ inputs.appcast-only && '0' || '3' }}
+          delta-match-binary: ${{ inputs.delta-match-binary }}
+
+      # A feed of its own: generate_appcast refuses two archives with one build
+      # number. The appcast script edits only the main feed.
+      - name: Variant's Sparkle ZIP and appcast
+        id: variant-sparkle
+        if: ${{ inputs.sparkle && inputs.variant-asset-prefix != '' }}
+        uses: thaw-app/org-ci/actions/sparkle-release@da1c7130c82df6a76d924e38c5ca4ab3b3728594
+        with:
+          tag: ${{ inputs.tag }}
+          channel: ${{ inputs.channel }}
+          app-name: ${{ inputs.app-name }}
+          asset-prefix: ${{ inputs.variant-asset-prefix }}
+          appcast-file: ${{ inputs.variant-appcast-file }}
+          appcast-title: ${{ inputs.appcast-title || inputs.asset-prefix }}
+          export-path: build-variant/Export
+          sparkle-private-key: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY }}
+          sparkle-version: ${{ inputs.sparkle-version }}
+          sparkle-sha256: ${{ inputs.sparkle-sha256 }}
+          updates-repository: ${{ inputs.updates-repository }}
+          updates-token: ${{ steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN }}
+          release-html-url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
+          release-notes: ${{ steps.notes.outputs.body }}
+          zip: ${{ steps.published-zip.outputs.variant-path }}
+          previous-release-count: ${{ inputs.appcast-only && '0' || '3' }}
+          delta-match-binary: ${{ inputs.delta-match-binary }}
 
       - name: Prepare appcast
         id: appcast
@@ -591,14 +756,23 @@ jobs:
         if: inputs.sparkle
         env:
           ZIP_PATH: ${{ steps.sparkle.outputs.zip-path }}
+          DELTA_GLOB: ${{ steps.sparkle.outputs.delta-glob }}
+          VARIANT_ZIP_PATH: ${{ steps.variant-sparkle.outputs.zip-path }}
+          VARIANT_DELTA_GLOB: ${{ steps.variant-sparkle.outputs.delta-glob }}
         run: |
           set -euo pipefail
           list="$RUNNER_TEMP/update-assets.txt"
-          printf '%s\n' "$ZIP_PATH" > "$list"
+          : > "$list"
           shopt -s nullglob
-          for delta in "$RUNNER_TEMP"/sparkle-archives/*.delta; do
-            printf '%s\n' "$delta" >> "$list"
-          done
+          add_update() {
+            local zip="$1" folder="${2%/*}" file
+            [[ -n "$zip" ]] || return 0
+            for file in "$zip" "$folder"/*.delta; do
+              printf '%s\n' "$file" >> "$list"
+            done
+          }
+          add_update "$ZIP_PATH" "$DELTA_GLOB"
+          add_update "$VARIANT_ZIP_PATH" "$VARIANT_DELTA_GLOB"
           {
             echo "files<<EOF"
             cat "$list"
@@ -637,13 +811,19 @@ jobs:
         if: ${{ !inputs.dry-run && steps.guard.outputs.resume != 'true' }}
         env:
           COSIGN_YES: "true"
-          DMG_PATH: build/${{ inputs.dmg-name }}
+          VARIANT_DMG_NAME: ${{ steps.variant.outputs.dmg-name }}
+          VARIANT_SBOM_NAME: ${{ steps.variant.outputs.sbom-name }}
         run: |
           set -euo pipefail
           cosign version
-          cosign sign-blob --bundle "${DMG_PATH}.sigstore.json" "$DMG_PATH"
-          cosign sign-blob --bundle "${SBOM_PATH}.sigstore.json" "$SBOM_PATH"
-          ls -la "${DMG_PATH}.sigstore.json" "${SBOM_PATH}.sigstore.json"
+          files=("build/${DMG_NAME}" "$SBOM_PATH")
+          if [[ -n "$VARIANT_DMG_NAME" ]]; then
+            files+=("build-variant/${VARIANT_DMG_NAME}" "build-variant/${VARIANT_SBOM_NAME}")
+          fi
+          for file in "${files[@]}"; do
+            cosign sign-blob --bundle "${file}.sigstore.json" "$file"
+            ls -la "${file}.sigstore.json"
+          done
 
       # Only files that exist: a dry run has no signatures or bundles, an app
       # without Sparkle has no ZIP.
@@ -652,16 +832,28 @@ jobs:
         env:
           DMG_BUNDLE: ${{ inputs.dmg-bundle-name }}
           SBOM_BUNDLE: ${{ inputs.sbom-bundle-name }}
+          VARIANT_DMG_NAME: ${{ steps.variant.outputs.dmg-name }}
+          VARIANT_SBOM_NAME: ${{ steps.variant.outputs.sbom-name }}
+          VARIANT_DMG_BUNDLE: ${{ steps.variant.outputs.dmg-bundle-name }}
+          VARIANT_SBOM_BUNDLE: ${{ steps.variant.outputs.sbom-bundle-name }}
           UPDATE_FILES: ${{ steps.update-assets.outputs.files }}
         run: |
           set -euo pipefail
           list="$RUNNER_TEMP/release-assets.txt"
           : > "$list"
-          for f in "build/${DMG_NAME}" "build/${DMG_NAME}.sigstore.json" "build/${DMG_NAME}.sha256" \
-                   "$SBOM_PATH" "${SBOM_PATH}.sigstore.json" "${SBOM_PATH}.sha256" \
-                   "build/${DMG_BUNDLE}" "build/${SBOM_BUNDLE}"; do
-            [[ "$f" != build/ && -f "$f" ]] && printf '%s\n' "$f" >> "$list"
-          done
+          add_build() {
+            local dir="$1" dmg="$2" sbom="$3" name
+            shift 3
+            for name in "$dmg" "${dmg}.sigstore.json" "${dmg}.sha256" \
+                        "$sbom" "${sbom}.sigstore.json" "${sbom}.sha256" "$@"; do
+              [[ -n "$name" && -f "$dir/$name" ]] && printf '%s\n' "$dir/$name" >> "$list"
+            done
+            return 0
+          }
+          add_build build "$DMG_NAME" "$SBOM_NAME" "$DMG_BUNDLE" "$SBOM_BUNDLE"
+          if [[ -n "$VARIANT_DMG_NAME" ]]; then
+            add_build build-variant "$VARIANT_DMG_NAME" "$VARIANT_SBOM_NAME" "$VARIANT_DMG_BUNDLE" "$VARIANT_SBOM_BUNDLE"
+          fi
           while IFS= read -r f; do
             [[ -n "$f" && -f "$f" ]] && printf '%s\n' "$f" >> "$list"
           done <<< "$UPDATE_FILES"
@@ -771,6 +963,17 @@ jobs:
             !appcast.xml
             !.gitignore
 
+      - name: Publish the variant's appcast
+        if: ${{ inputs.sparkle && inputs.variant-asset-prefix != '' && inputs.publish-appcast && inputs.publish-release && !inputs.dry-run }}
+        uses: thaw-app/org-ci/actions/publish-file-to-branch@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
+        with:
+          repository: ${{ env.APPCAST_REPOSITORY }}
+          branch: ${{ inputs.appcast-branch }}
+          source-path: ${{ steps.variant-sparkle.outputs.appcast-path }}
+          destination-path: ${{ inputs.variant-appcast-file }}
+          token: ${{ (inputs.appcast-repository != '' && inputs.appcast-repository != github.repository) && (steps.app-token.outputs.token || secrets.UPDATES_GITHUB_TOKEN) || github.token }}
+          commit-message: "chore(sparkle): publish ${{ inputs.variant-appcast-file }} for ${{ inputs.tag }} (${{ inputs.channel }})"
+
       - name: Mirror legacy appcast
         if: ${{ inputs.sparkle && inputs.publish-appcast && inputs.publish-release && !inputs.dry-run && inputs.legacy-appcast-repository != '' && steps.appcast.outputs.legacy-appcast-path != '' }}
         uses: thaw-app/org-ci/actions/publish-file-to-branch@39d1e1c3caaddd03ef9f383c3cd2a030aa3f8bd0
@@ -794,6 +997,7 @@ jobs:
           path: |
             ${{ steps.appcast.outputs.appcast-path }}
             ${{ steps.appcast.outputs.legacy-appcast-path }}
+            ${{ steps.variant-sparkle.outputs.appcast-path }}
 
       - name: Dry run report
         if: inputs.dry-run
@@ -807,6 +1011,10 @@ jobs:
           LEGACY_APPCAST_PATH: ${{ steps.appcast.outputs.legacy-appcast-path }}
           LEGACY_APPCAST_URL: ${{ inputs.legacy-appcast-url }}
           LEGACY_REPO: ${{ inputs.legacy-appcast-repository }}
+          VARIANT_DMG_NAME: ${{ steps.variant.outputs.dmg-name }}
+          VARIANT_SBOM_NAME: ${{ steps.variant.outputs.sbom-name }}
+          VARIANT_APPCAST_PATH: ${{ steps.variant-sparkle.outputs.appcast-path }}
+          VARIANT_APPCAST_URL: ${{ inputs.variant-appcast-url }}
           UPDATE_FILES: ${{ steps.update-assets.outputs.files }}
           UPDATES_REPO: ${{ inputs.updates-repository }}
           WOULD_PUBLISH_APPCAST: ${{ inputs.sparkle && inputs.publish-appcast && inputs.publish-release }}
@@ -853,13 +1061,18 @@ jobs:
           s ""
           s "| Asset | Size | SHA-256 |"
           s "| --- | ---: | --- |"
-          for f in "build/${DMG_NAME}" "build/${DMG_NAME}.sha256" "$SBOM_PATH" "${SBOM_PATH}.sha256"; do
+          files=("build/${DMG_NAME}" "$SBOM_PATH")
+          if [[ -n "$VARIANT_DMG_NAME" ]]; then
+            files+=("build-variant/${VARIANT_DMG_NAME}" "build-variant/${VARIANT_SBOM_NAME}")
+          fi
+          for f in "${files[@]}"; do
             asset_row "$f"
+            asset_row "${f}.sha256"
           done
-          s "| \`${DMG_NAME}.sigstore.json\` | n/a | _skipped: signing is disabled on dry runs_ |"
-          s "| \`${SBOM_NAME}.sigstore.json\` | n/a | _skipped: signing is disabled on dry runs_ |"
-          s "| \`${DMG_NAME}.intoto.jsonl\` | n/a | _skipped: provenance is disabled on dry runs_ |"
-          s "| \`${SBOM_NAME}.intoto.jsonl\` | n/a | _skipped: provenance is disabled on dry runs_ |"
+          for f in "${files[@]}"; do
+            s "| \`$(basename "$f").sigstore.json\` | n/a | _skipped: signing is disabled on dry runs_ |"
+            s "| \`$(basename "$f").intoto.jsonl\` | n/a | _skipped: provenance is disabled on dry runs_ |"
+          done
           if [[ -z "$UPDATES_REPO" ]]; then
             while IFS= read -r f; do
               [[ -n "$f" ]] && asset_row "$f"
@@ -933,6 +1146,9 @@ jobs:
 
           if [[ "$SPARKLE" == "true" ]]; then
             appcast_diff canonical "$APPCAST_URL" "$APPCAST_PATH"
+            if [[ -n "$VARIANT_APPCAST_PATH" ]]; then
+              appcast_diff variant "$VARIANT_APPCAST_URL" "$VARIANT_APPCAST_PATH"
+            fi
             if [[ -n "$LEGACY_REPO" ]]; then
               if [[ -n "$LEGACY_APPCAST_PATH" ]]; then
                 appcast_diff legacy "$LEGACY_APPCAST_URL" "$LEGACY_APPCAST_PATH"
@@ -957,5 +1173,8 @@ jobs:
             build/${{ inputs.dmg-name }}.sha256
             build/${{ inputs.sbom-name }}
             build/${{ inputs.sbom-name }}.sha256
+            build-variant/*.sha256
+            build-variant/*.cdx.json
             ${{ steps.appcast.outputs.appcast-path }}
             ${{ steps.appcast.outputs.legacy-appcast-path }}
+            ${{ steps.variant-sparkle.outputs.appcast-path }}
