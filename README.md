@@ -101,6 +101,28 @@ its item keeps them. `previous-release-count: "0"` downloads none.
 signs it as it is instead of zipping `export-path`, so the feed item matches the
 published bytes.
 
+A large executable that changes between two releases makes their delta slow to
+generate and nearly as large as the ZIP. `delta-match-binary` names one inside
+the app, for example `Contents/Resources/bin/tool`; a prior ZIP that carries
+another build of it gets no delta. Builds are told apart by their Mach-O UUIDs,
+which signing the file again does not change.
+
+### An app with two variants
+
+An app can ship a universal build and a smaller Apple silicon one on the same
+release. `generate_appcast` refuses two archives with one build number, so each
+variant needs a feed of its own:
+
+- Call `build-macos-app.yml` once per variant with its own `dmg-name`,
+  `asset-prefix` and `artifact-suffix`. `ARCHS=arm64` in `build-settings` makes
+  the Apple silicon one.
+- Call `sparkle-release` once per variant with its own `asset-prefix` and
+  `appcast-file`, and with `export-path` pointing at that variant's app. Upload
+  the files of each call's `zip-path` and `delta-glob` outputs. Deltas take the
+  asset prefix, as in `MyApp-arm64_18-17.delta`.
+- Publish each `appcast-path` under its own `destination-path`. The app picks
+  its feed.
+
 ## Repository upkeep actions
 
 These hold steps every app repo runs in the same form. Each repo keeps
@@ -459,6 +481,7 @@ Inputs:
 | `build-settings` | no | Extra xcodebuild settings, one `NAME=value` per line |
 | `bundle-identifier` | no | Needed with a provisioning profile |
 | `attest` | no | Default `true`. Off for dry runs: an attestation is a permanent public record. Off also skips the attest job and the triggering-commit check |
+| `artifact-suffix` | no | Added to the artifact names, `build-<version>-<suffix>`, to build two variants in one run |
 | `retention-days` | no | Days the artifact is kept, default 7 |
 
 Secrets: `APPLE_APPLICATION_CERT`, `APPLE_APPLICATION_CERT_PASSWORD`,

@@ -15,11 +15,21 @@ inputs:
     description: Name of the .app bundle
     required: true
   asset-prefix:
-    description: Release asset name prefix (ZIP becomes Prefix_tag.zip)
+    description: >-
+      Release asset name prefix (ZIP becomes Prefix_tag.zip). When it is not the
+      app's own name, deltas take it too, so two variants of one app can share a
+      release.
     required: true
   appcast-title:
     description: Title used when creating a new appcast stub
     required: true
+  appcast-file:
+    description: >-
+      Name of the feed on the gh-pages branch, for an app with more than one
+      feed. Any other name than the default gets its own work folders, so one
+      job can make several feeds.
+    required: false
+    default: appcast.xml
   sparkle-version:
     description: Sparkle tools version (must match Package.resolved)
     required: false
@@ -41,6 +51,14 @@ inputs:
       0 fetches none.
     required: false
     default: "3"
+  delta-match-binary:
+    description: >-
+      Path inside the .app of a large executable, for example
+      Contents/Resources/bin/tool. A prior ZIP that carries another build of it
+      gets no delta, because that delta is slow to make and nearly as large as
+      the ZIP. Empty compares nothing.
+    required: false
+    default: ""
   publish-appcast:
     description: >-
       Removed. Publishing now lives in actions/publish-file-to-branch so the
@@ -251,13 +269,24 @@ runs:
         UPDATES_TOKEN: ${{ inputs.updates-token }}
         GH_TOKEN: ${{ github.token }}
         RELEASE_NOTES: ${{ inputs.release-notes }}
+        APPCAST_FILE: ${{ inputs.appcast-file }}
       # The GITHUB_ENV writes below hold paths under RUNNER_TEMP that this
       # action builds itself, never an input, and later steps and callers read them.
       run: | # zizmor: ignore[github-env]
         set -euo pipefail
 
-        archives="$RUNNER_TEMP/sparkle-archives"
-        pages="$RUNNER_TEMP/gh-pages"
+        if [[ ! "$APPCAST_FILE" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.xml$ ]]; then
+          echo "::error::appcast-file must be a plain file name ending in .xml, got: ${APPCAST_FILE}"
+          exit 1
+        fi
+
+        # Callers read the default folder by name.
+        feed_suffix=""
+        if [[ "$APPCAST_FILE" != appcast.xml ]]; then
+          feed_suffix="-${APPCAST_FILE%.xml}"
+        fi
+        archives="$RUNNER_TEMP/sparkle-archives${feed_suffix}"
+        pages="$RUNNER_TEMP/gh-pages${feed_suffix}"
         rm -rf "$archives" "$pages"
         mkdir -p "$archives" "$pages"
 
@@ -285,14 +314,14 @@ runs:
 
         if [[ "$FEED_REPO" == "$CALLER_REPO" ]]; then
           git fetch origin gh-pages:gh-pages 2>/dev/null || true
-          if git show origin/gh-pages:appcast.xml > "$pages/appcast.xml" 2>/dev/null \
-            || git show gh-pages:appcast.xml > "$pages/appcast.xml" 2>/dev/null; then
+          if git show "origin/gh-pages:${APPCAST_FILE}" > "$pages/appcast.xml" 2>/dev/null \
+            || git show "gh-pages:${APPCAST_FILE}" > "$pages/appcast.xml" 2>/dev/null; then
             echo "Loaded existing appcast from ${FEED_REPO}@gh-pages"
             appcast_loaded=true
           fi
         else
           if GH_TOKEN="$feed_token" gh api \
-            "repos/${FEED_REPO}/contents/appcast.xml?ref=gh-pages" \
+            "repos/${FEED_REPO}/contents/${APPCAST_FILE}?ref=gh-pages" \
             --jq .content 2>/dev/null | base64 -d > "$pages/appcast.xml" \
             && [[ -s "$pages/appcast.xml" ]]; then
             echo "Loaded existing appcast from ${FEED_REPO}@gh-pages"
@@ -434,7 +463,9 @@ runs:
         SPARKLE_PRIVATE_KEY: ${{ inputs.sparkle-private-key }}
         DOWNLOAD_REPO: ${{ steps.meta.outputs.download-repository }}
         CALLER_REPO: ${{ github.repository }}
+        APP_NAME: ${{ inputs.app-name }}
         ASSET_PREFIX: ${{ inputs.asset-prefix }}
+        DELTA_MATCH_BINARY: ${{ inputs.delta-match-binary }}
         RELEASE_HTML_URL: ${{ inputs.release-html-url }}
       # The GITHUB_ENV writes below hold paths under RUNNER_TEMP that this
       # action builds itself, never an input, and later steps and callers read them.
@@ -501,6 +532,40 @@ runs:
         }
         keep_signed_priors
 
+        # The Mach-O UUIDs of a file in a ZIP, one per architecture. Signing the
+        # file again keeps them, so they tell a new build from a new signature.
+        binary_uuids() {
+          local copy="$RUNNER_TEMP/delta-match-binary"
+          unzip -p "$1" "$APP_NAME/$DELTA_MATCH_BINARY" > "$copy" 2>/dev/null || true
+          { xcrun dwarfdump --uuid "$copy" 2>/dev/null || true; } | awk '$1 == "UUID:" { print $2, $3 }' | sort
+          rm -f "$copy"
+        }
+
+        drop_changed_priors() {
+          local current prior name uuids
+          [[ -n "$DELTA_MATCH_BINARY" ]] || return 0
+          uuids="$(binary_uuids "$ZIP_PATH")"
+          if [[ -z "$uuids" ]]; then
+            echo "::error::delta-match-binary has no Mach-O UUID in $(basename "$ZIP_PATH"): ${DELTA_MATCH_BINARY}"
+            return 1
+          fi
+          current="$(basename "$ZIP_PATH")"
+          for prior in "$SPARKLE_ARCHIVES"/*.zip; do
+            [[ -e "$prior" ]] || continue
+            name="$(basename "$prior")"
+            [[ "$name" == "$current" ]] && continue
+            if [[ "$(binary_uuids "$prior")" != "$uuids" ]]; then
+              echo "::notice::No delta from ${name}: it carries another build of ${DELTA_MATCH_BINARY}"
+              rm -f "$prior" "$SPARKLE_ARCHIVES/${name%.zip}.html"
+            fi
+          done
+        }
+        drop_changed_priors
+
+        # generate_appcast marks a delta that came out too large by app name and
+        # build numbers, which would skip the same delta of another variant.
+        rm -f "$HOME/Library/Caches/Sparkle_generate_appcast/"*.ignore
+
         "$SPARKLE_BIN/generate_appcast" "${args[@]}" "$SPARKLE_ARCHIVES"
 
         # generate_appcast gives every archive one URL prefix; point each Prefix_<tag>.zip
@@ -512,6 +577,26 @@ runs:
         perl -i -pe \
           's#(url="https://github.com/\Q$ENV{DOWNLOAD_REPO}\E/releases/download/)[^/]+/(\Q$ENV{ASSET_PREFIX}\E_([^"]+)\.zip")#$1$3/$2#g' \
           "$SPARKLE_PAGES/appcast.xml"
+
+        # generate_appcast names deltas after the app, so two variants of it on
+        # one release would collide.
+        name_deltas_after_prefix() {
+          local app="${APP_NAME%.app}" delta name renamed
+          [[ "$ASSET_PREFIX" != "$app" ]] || return 0
+          for delta in "$SPARKLE_ARCHIVES"/*.delta; do
+            [[ -e "$delta" ]] || continue
+            name="$(basename "$delta")"
+            renamed="${ASSET_PREFIX}_${name#"$app"}"
+            mv "$delta" "$SPARKLE_ARCHIVES/$renamed"
+            OLD_URL="${download_prefix}${name// /%20}" NEW_URL="${download_prefix}${renamed}" \
+              perl -i -pe 's#url="\Q$ENV{OLD_URL}\E"#url="$ENV{NEW_URL}"#g' "$SPARKLE_PAGES/appcast.xml"
+            if ! grep -qF "url=\"${download_prefix}${renamed}\"" "$SPARKLE_PAGES/appcast.xml"; then
+              echo "::error::The appcast has no link to ${renamed}"
+              return 1
+            fi
+          done
+        }
+        name_deltas_after_prefix
 
         # Includes prior-release deltas.
         delta_glob="$SPARKLE_ARCHIVES/*.delta"
