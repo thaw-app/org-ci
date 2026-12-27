@@ -103,6 +103,14 @@ on:
         required: false
         type: boolean
         default: true
+      artifact-suffix:
+        description: >-
+          Added to the workflow artifact names (build-<version>-<suffix>), so
+          one run can build two variants of an app. Give each its own dmg-name
+          and asset-prefix too.
+        required: false
+        type: string
+        default: ""
       retention-days:
         description: Days the build artifact is kept
         required: false
@@ -193,6 +201,7 @@ jobs:
           APP_NAME: ${{ inputs.app-name }}
           DMG_NAME: ${{ inputs.dmg-name }}
           ASSET_PREFIX: ${{ inputs.asset-prefix }}
+          ARTIFACT_SUFFIX: ${{ inputs.artifact-suffix }}
         run: |
           set -euo pipefail
           if [[ ! "$APP_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._\ -]*\.app$ ]]; then
@@ -205,6 +214,11 @@ jobs:
           fi
           if [[ ! "$ASSET_PREFIX" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "::error::asset-prefix must be file-name safe, got: ${ASSET_PREFIX}"
+            exit 1
+          fi
+          # The attest job adds -provenance to the artifact name.
+          if [[ ! "$ARTIFACT_SUFFIX" =~ ^[A-Za-z0-9._-]*$ || "$ARTIFACT_SUFFIX" == *provenance ]]; then
+            echo "::error::artifact-suffix must be file-name safe and not end in provenance, got: ${ARTIFACT_SUFFIX}"
             exit 1
           fi
 
@@ -390,6 +404,7 @@ jobs:
         env:
           APP_NAME: ${{ inputs.app-name }}
           VERSION: ${{ steps.version.outputs.version }}
+          ARTIFACT_SUFFIX: ${{ inputs.artifact-suffix }}
         run: |
           set -euo pipefail
           zip_name="${APP_NAME}.zip"
@@ -397,7 +412,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "build/Export/${APP_NAME}" "build/${zip_name}"
           {
             echo "app-zip-name=${zip_name}"
-            echo "artifact-name=build-${VERSION}"
+            echo "artifact-name=build-${VERSION}${ARTIFACT_SUFFIX:+-${ARTIFACT_SUFFIX}}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifact

@@ -2,6 +2,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ACTION = Path(__file__).parent.parent / "actions/sparkle-release/action.yml"
@@ -60,10 +61,11 @@ class ReleaseLineTest(unittest.TestCase):
         )
 
 
-def keep_signed_priors():
+def shell_function(name, first=None):
+    """The action's source from the function `first` up to the call of `name`."""
     text = ACTION.read_text()
-    start = text.index("        keep_signed_priors() {")
-    end = text.index("        keep_signed_priors\n", start)
+    start = text.index(f"        {first or name}() {{")
+    end = text.index(f"        {name}\n", start)
     return "\n".join(line[8:] for line in text[start:end].splitlines())
 
 
@@ -112,7 +114,7 @@ class PriorArchiveTest(unittest.TestCase):
             sign_update.chmod(0o755)
 
             result = subprocess.run(
-                ["bash", "-c", keep_signed_priors() + "\nkeep_signed_priors"],
+                ["bash", "-c", shell_function("keep_signed_priors") + "\nkeep_signed_priors"],
                 capture_output=True, text=True, check=True,
                 env={
                     "PATH": "/usr/bin:/bin",
@@ -146,7 +148,7 @@ class PriorArchiveTest(unittest.TestCase):
 def step_script(name):
     text = ACTION.read_text()
     step = text.index(f"    - name: {name}\n")
-    start = text.index("      run: |\n", step) + len("      run: |\n")
+    start = text.index("\n", text.index("      run: |", step)) + 1
     end = text.index("\n    - name:", start)
     return "\n".join(line[8:] for line in text[start:end].splitlines())
 
@@ -193,6 +195,143 @@ class PublishedZipTest(unittest.TestCase):
 
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((root / "build").exists())
+
+
+class DeltaMatchBinaryTest(unittest.TestCase):
+    TOOL = "Contents/Resources/bin/tool"
+
+    def tool(self, root, number):
+        source, tool = root / "tool.c", root / f"tool-{number}"
+        source.write_text(f"int main(void) {{ return {number}; }}\n")
+        subprocess.run(["xcrun", "clang", "-o", str(tool), str(source)], check=True)
+        return tool
+
+    def archive(self, path, content):
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("My App [Beta].app/Contents/Info.plist", "")
+            if content is not None:
+                archive.writestr(f"My App [Beta].app/{self.TOOL}", content)
+
+    def drop(self, root, binary=TOOL):
+        script = "set -euo pipefail\n" + shell_function("drop_changed_priors", first="binary_uuids")
+        return subprocess.run(
+            ["bash", "-c", script + "\ndrop_changed_priors"], capture_output=True, text=True,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "RUNNER_TEMP": str(root),
+                "SPARKLE_ARCHIVES": str(root / "archives"),
+                "ZIP_PATH": str(root / "archives/App_3.0.zip"),
+                "APP_NAME": "My App [Beta].app",
+                "DELTA_MATCH_BINARY": binary,
+            },
+        )
+
+    def test_only_a_prior_with_another_build_of_the_binary_is_dropped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archives = root / "archives"
+            archives.mkdir()
+            tool, older = self.tool(root, 1), self.tool(root, 2)
+            self.archive(archives / "App_3.0.zip", tool.read_bytes())
+            subprocess.run(["codesign", "-f", "-s", "-", "-i", "again", str(tool)], check=True, capture_output=True)
+            self.archive(archives / "App_2.0.zip", tool.read_bytes())
+            self.archive(archives / "App_1.0.zip", older.read_bytes())
+            self.archive(archives / "App_0.9.zip", None)
+            (archives / "App_1.0.html").touch()
+            (archives / "App_2.0.html").touch()
+
+            self.assertEqual(self.drop(root, binary="").returncode, 0)
+            self.assertEqual(len(list(archives.glob("*.zip"))), 4)
+
+            result = self.drop(root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                sorted(path.name for path in archives.iterdir()),
+                ["App_2.0.html", "App_2.0.zip", "App_3.0.zip"],
+                result.stdout,
+            )
+
+    def test_a_path_the_new_app_does_not_have_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "archives").mkdir()
+            self.archive(root / "archives/App_3.0.zip", None)
+
+            result = self.drop(root)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("::error::", result.stdout)
+
+
+class DeltaNameTest(unittest.TestCase):
+    PREFIX = "https://github.com/o/r/releases/download/3.0/"
+
+    def rename(self, root, asset_prefix, appcast):
+        (root / "Mi Café3-2.delta").touch()
+        (root / "appcast.xml").write_text(appcast)
+        script = "set -euo pipefail\n" + shell_function("name_deltas_after_prefix")
+        return subprocess.run(
+            ["bash", "-c", script + "\nname_deltas_after_prefix"], capture_output=True, text=True,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "SPARKLE_ARCHIVES": str(root),
+                "SPARKLE_PAGES": str(root),
+                "APP_NAME": "Mi Café.app",
+                "ASSET_PREFIX": asset_prefix,
+                "download_prefix": self.PREFIX,
+            },
+        )
+
+    def test_deltas_take_the_asset_prefix_and_older_links_stay(self):
+        older = 'url="https://github.com/o/r/releases/download/2.0/Mi%20Caf%C3%A92-1.delta"'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = self.rename(root, "App-arm64", f'<a url="{self.PREFIX}Mi%20Caf%C3%A93-2.delta"/><b {older}/>')
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([path.name for path in root.glob("*.delta")], ["App-arm64_3-2.delta"])
+            self.assertEqual(
+                (root / "appcast.xml").read_text(), f'<a url="{self.PREFIX}App-arm64_3-2.delta"/><b {older}/>',
+            )
+
+    def test_a_prefix_that_is_the_app_name_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = self.rename(root, "Mi Café", "<a/>")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "Mi Café3-2.delta").exists())
+
+    def test_a_delta_the_appcast_does_not_link_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertNotEqual(self.rename(Path(folder), "App-arm64", "<a/>").returncode, 0)
+
+
+class AppcastFileTest(unittest.TestCase):
+    def folders(self, name):
+        text = step_script("Prepare archives and existing appcast")
+        script = text[:text.index('rm -rf "$archives" "$pages"')] + 'echo "$archives $pages"'
+        return subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": "/t", "APPCAST_FILE": name},
+        )
+
+    def test_the_default_feed_keeps_its_folders_and_another_gets_its_own(self):
+        self.assertEqual(self.folders("appcast.xml").stdout, "/t/sparkle-archives /t/gh-pages\n")
+        self.assertEqual(
+            self.folders("appcast-arm64.xml").stdout,
+            "/t/sparkle-archives-appcast-arm64 /t/gh-pages-appcast-arm64\n",
+        )
+
+    def test_a_name_that_is_not_a_plain_xml_file_is_refused(self):
+        for name in ("", "feeds/appcast.xml", "../appcast.xml", "appcast.json"):
+            with self.subTest(name=name):
+                self.assertNotEqual(self.folders(name).returncode, 0)
+
+    def test_every_remote_read_uses_the_name(self):
+        script = step_script("Prepare archives and existing appcast")
+        self.assertNotRegex(script, r"gh-pages:appcast\.xml|contents/appcast\.xml")
 
 
 if __name__ == "__main__":
