@@ -14,7 +14,7 @@ beforeEach(() => {
 });
 
 /** Runs the action on one pull request and returns what it did to it, in order. */
-async function outcome(pr: object, { files = [{ filename: "App/Bar.swift" }] as object[], labels = [] as string[], event = {} } = {}) {
+async function outcome(pr: object, { files = [{ filename: "App/Bar.swift" }] as object[], labels = [] as string[], event = {}, refuses = "" } = {}) {
   const calls: string[] = [];
   const names = new Set(labels);
   const current = { number: 1, state: "open", title: "fix: a thing", body: UNTESTED, ...pr };
@@ -31,11 +31,14 @@ async function outcome(pr: object, { files = [{ filename: "App/Bar.swift" }] as 
     pulls: {
       get: () => ({ data: current }),
       listFiles: () => files,
-      update: (args: any) => calls.push(args.state),
+      update: (args: any) => {
+        if (args.state === refuses) throw Object.assign(new Error("refused"), { status: 422 });
+        calls.push(args.state);
+      },
     },
   };
   let failed = false;
-  await run({
+  const running = run({
     github: { rest, paginate: async (list: any, args: any) => list(args) },
     context: {
       repo: { owner: "o", repo: "r" },
@@ -43,6 +46,7 @@ async function outcome(pr: object, { files = [{ filename: "App/Bar.swift" }] as 
     },
     core: { info() {}, setFailed: () => (failed = true) },
   });
+  await running.catch(() => (failed = true));
   return { calls, failed, isMarked: names.has("untested") };
 }
 
@@ -91,4 +95,16 @@ test("a pull request closed by someone, merged or still untested is left alone",
 test("nothing is closed when the repo does not ask for it", async () => {
   process.env.TESTED_BOX = "";
   assert.deepEqual((await outcome({})).calls, ["comment"]);
+  assert.deepEqual((await outcome({}, { labels: ["untested"] })).isMarked, true);
+  assert.deepEqual((await outcome({ state: "closed", body: TESTED }, { labels: ["untested"] })).calls, []);
+});
+
+test("a pull request GitHub won't reopen gets told why", async () => {
+  const result = await outcome({ state: "closed", body: TESTED }, { labels: ["untested"], refuses: "open" });
+  assert.deepEqual(result, { calls: ["comment"], failed: true, isMarked: true });
+});
+
+test("a pull request it failed to close isn't marked as closed by it", async () => {
+  const result = await outcome({}, { refuses: "closed" });
+  assert.deepEqual(result, { calls: ["explain"], failed: true, isMarked: false });
 });

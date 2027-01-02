@@ -70,6 +70,18 @@ async function upsertComment(github, target, marker, body) {
   }
 }
 
+/** Reopens the pull request, and says whether GitHub allowed it. */
+async function reopen(github, { owner, repo, issue_number }) {
+  try {
+    await github.rest.pulls.update({ owner, repo, pull_number: issue_number, state: 'open' });
+    return true;
+  } catch (error) {
+    // GitHub refuses when the branch was force-pushed or deleted after the close.
+    if (error.status !== 422) throw error;
+    return false;
+  }
+}
+
 /** The pull request's commits, fetched only when sign-offs are checked. */
 function commitsFor(github, pr, target, options) {
   if (!options.requireSignoff) return [];
@@ -105,19 +117,25 @@ module.exports = async function run({ github, context, core }) {
     return;
   }
 
+  const testedBox = process.env.TESTED_BOX || '';
+  const marker = process.env.COMMENT_MARKER;
   const isClosed = pr.state === 'closed';
-  if (isClosed && (pr.merged || !(await labelNames(github, target)).includes(UNTESTED_LABEL))) {
+  if (isClosed && (!testedBox || pr.merged || !(await labelNames(github, target)).includes(UNTESTED_LABEL))) {
     core.info('Skipping PR metadata for a closed PR.');
     return;
   }
 
   const paths = await changedPaths(github, pr, target);
-  const testedBox = process.env.TESTED_BOX || '';
   const appPaths = lib.compileAppPaths(JSON.parse(process.env.APP_PATHS || '[]'));
   const isUntested = lib.isUntested(pr, paths, { testedBox, appPaths });
   if (isClosed && isUntested) return;
-  if (isClosed) await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'open' });
-  if (!isUntested) await removeLabel(github, target, UNTESTED_LABEL);
+  if (isClosed && !(await reopen(github, target))) {
+    const reason = "GitHub won't reopen this PR, because its branch was force-pushed or deleted after it was closed. Open a new PR from the branch.";
+    await upsertComment(github, target, marker, `${marker}\n${reason}`);
+    core.setFailed(reason);
+    return;
+  }
+  if (testedBox && !isUntested) await removeLabel(github, target, UNTESTED_LABEL);
 
   const rules = lib.compileAreaRules(JSON.parse(process.env.AREA_RULES || '[]'));
   await syncLabels(github, pr, target, paths, rules);
@@ -133,12 +151,10 @@ module.exports = async function run({ github, context, core }) {
   const { failures, warnings } = lib.conventionFindings(pr, commits, options);
   if (isUntested) {
     failures.unshift(
-      `This PR changes the app, but "${testedBox}" isn't ticked, so it was closed. Run the app, check your change, then tick the box in the description: the PR reopens by itself.`,
+      `This PR changes the app, but "${testedBox}" isn't ticked, so it was closed. Run the app, check your change, then tick the box in the description: the PR reopens by itself. Don't force-push until it has, or GitHub won't let it reopen.`,
     );
-    await github.rest.issues.addLabels({ ...target, labels: [UNTESTED_LABEL] });
   }
 
-  const marker = process.env.COMMENT_MARKER;
   const body = lib.summaryComment({
     marker,
     labels: await labelNames(github, target),
@@ -147,8 +163,12 @@ module.exports = async function run({ github, context, core }) {
     author: pr.user?.login || '',
   });
   await upsertComment(github, target, marker, body);
-  // Last, so the reason is already there when the author hears of it.
-  if (isUntested) await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
+  if (isUntested) {
+    // The reason is posted first, so it is there when the author hears of the close.
+    // The label comes last: it marks a PR this action closed, and only those reopen.
+    await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
+    await github.rest.issues.addLabels({ ...target, labels: [UNTESTED_LABEL] });
+  }
 
   if (warnings.length > 0) {
     await core.summary

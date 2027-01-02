@@ -216,7 +216,9 @@ A pull request that touches those paths without the box ticked is labelled
 `untested` and closed, with the reason in the summary comment. Ticking the box
 reopens it, so the calling workflow also needs the `edited` and
 `ready_for_review` types. Drafts are left open. GitHub runs no checks on commits
-pushed while a pull request is closed; push again after it reopens.
+pushed while a pull request is closed; push again after it reopens, without
+a force-push, which stops GitHub from reopening it. Give the workflow a concurrency
+group per pull request with `cancel-in-progress: false`, so each run sees what the last one did.
 
 ### CI steps
 
