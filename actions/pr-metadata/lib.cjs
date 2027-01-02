@@ -47,7 +47,7 @@ function isChecked(section, text) {
  * Validates the caller's area rules and compiles them. A rule is
  * { label, prefixes?, paths?, patterns?, kind? }: a path matches when it starts
  * with a prefix, equals a path, or matches a pattern (a case-insensitive regular
- * expression). kind is "product" (the default), "fallback" or "ops".
+ * expression). kind is "product" (the default), "fallback", "ops" or "sole".
  */
 function compileAreaRules(rules) {
   if (!Array.isArray(rules)) throw new Error('area-rules must be a JSON array');
@@ -56,7 +56,7 @@ function compileAreaRules(rules) {
       throw new Error(`area-rules[${i}] needs a label`);
     }
     const kind = rule.kind || 'product';
-    if (!['product', 'fallback', 'ops'].includes(kind)) {
+    if (!['product', 'fallback', 'ops', 'sole'].includes(kind)) {
       throw new Error(`area-rules[${i}] has unknown kind "${kind}"`);
     }
     const prefixes = rule.prefixes || [];
@@ -79,19 +79,15 @@ function compileAreaRules(rules) {
 /**
  * Returns the area labels for a set of changed paths. The first matching rule
  * wins for each path. A fallback area is dropped when a product area also
- * matched; an ops area never displaces it.
+ * matched; an ops area never displaces it. A sole area stays only when every path is in it.
  */
 function areasForPaths(paths, rules) {
-  const areas = new Set();
-  for (const path of paths) {
-    for (const rule of rules) {
-      if (rule.test(path)) {
-        areas.add(rule.label);
-        break;
-      }
-    }
-  }
+  const labels = paths.map((path) => rules.find((rule) => rule.test(path))?.label);
+  const areas = new Set(labels.filter(Boolean));
   const kindOf = new Map(rules.map((rule) => [rule.label, rule.kind]));
+  for (const label of areas) {
+    if (kindOf.get(label) === 'sole' && labels.some((other) => other !== label)) areas.delete(label);
+  }
   const hasProduct = [...areas].some((label) => kindOf.get(label) === 'product');
   if (hasProduct) {
     for (const label of areas) {
@@ -125,10 +121,16 @@ function labelChanges(body, paths, rules) {
   toRemove.add('bug');
 
   for (const label of areasForPaths(paths, rules)) toAdd.add(label);
+  for (const rule of rules) if (rule.kind === 'sole') toRemove.add(rule.label);
 
   // Manual Area checkboxes only add (do not remove path-applied areas).
   for (const label of new Set(rules.map((rule) => rule.label))) {
     if (isChecked(areaSection, label)) toAdd.add(label);
+  }
+
+  // "Tested on" boxes: macOS 27 is the label macos-27.
+  for (const [, mark, version] of getSection(body, 'Tested').matchAll(/-\s*\[([ xX])\]\s*macOS (\d+)\b/g)) {
+    (mark === ' ' ? toRemove : toAdd).add(`macos-${version}`);
   }
 
   // Do not remove a change-kind label we are also adding.
@@ -182,6 +184,20 @@ function isTranslationSync(pr, fullName, syncBranch) {
     pr.head?.repo?.full_name === fullName &&
     MAINTAINER_ASSOCIATIONS.has(pr.author_association || '')
   );
+}
+
+/** Compiles the caller's app-paths: case-sensitive regular expressions, as a JSON array. */
+function compileAppPaths(patterns) {
+  if (!Array.isArray(patterns)) throw new Error('app-paths must be a JSON array');
+  return patterns.map((pattern) => new RegExp(pattern));
+}
+
+/** True when a pull request changes the app and its tested box is not ticked. Drafts wait until they are ready. */
+function isUntested(pr, paths, { testedBox, appPaths }) {
+  if (!testedBox || pr.draft) return false;
+  if (!paths.some((path) => appPaths.some((re) => re.test(path)))) return false;
+  const plainQuotes = (text) => text.replaceAll('’', "'");
+  return !isChecked(plainQuotes(pr.body || ''), plainQuotes(testedBox));
 }
 
 function isDependencyBot(pr) {
@@ -276,12 +292,14 @@ function summaryComment({ marker, labels, failures, warnings, author }) {
 module.exports = {
   areasForPaths,
   commitsMissingSignoff,
+  compileAppPaths,
   compileAreaRules,
   conventionFindings,
   getSection,
   isChecked,
   isDependencyBot,
   isTranslationSync,
+  isUntested,
   labelChanges,
   summaryComment,
   trailerBlock,

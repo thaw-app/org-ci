@@ -41,6 +41,20 @@ test("a fallback area stays beside an ops area", () => {
   assert.deepEqual([...areas].sort(), ["ops", "settings"]);
 });
 
+test("a sole area needs every path in it", () => {
+  const withDocs = lib.compileAreaRules([{ label: "docs", kind: "sole", prefixes: ["docs/"] }, { label: "menubar", prefixes: ["App/"] }]);
+  assert.deepEqual([...lib.areasForPaths(["docs/a.md", "docs/b.md"], withDocs)], ["docs"]);
+  assert.deepEqual([...lib.areasForPaths(["docs/a.md", "App/Bar.swift"], withDocs)], ["menubar"]);
+  assert.deepEqual([...lib.areasForPaths(["docs/a.md", "LICENSE"], withDocs)], []);
+  assert.ok(lib.labelChanges("", ["docs/a.md", "LICENSE"], withDocs).toRemove.has("docs"));
+});
+
+test("ticked macOS versions become labels and unticked ones lose theirs", () => {
+  const { toAdd, toRemove } = lib.labelChanges(body({ Tested: "Tested on:\n\n- [ ] macOS 26\n- [x] macOS 27" }), [], rules);
+  assert.ok(toAdd.has("macos-27") && toRemove.has("macos-26"));
+  assert.ok(![...lib.labelChanges(body({ Notes: "- [x] macOS 27" }), [], rules).toAdd].includes("macos-27"));
+});
+
 test("a path no rule matches earns no area", () => {
   assert.equal(lib.areasForPaths(["LICENSE"], rules).size, 0);
 });
