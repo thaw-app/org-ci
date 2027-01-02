@@ -11,7 +11,7 @@ inputs:
       {"label", "prefixes"?, "paths"?, "patterns"?, "kind"?}; the first rule that
       matches a path wins. patterns are case-insensitive regular expressions.
       kind is "product" (the default), "fallback" (dropped when a product area
-      also matched) or "ops".
+      also matched), "ops" or "sole" (kept only when every path matches it).
     required: true
   comment-marker:
     description: HTML comment the summary comment starts with, so later runs update it
@@ -40,6 +40,17 @@ inputs:
     description: Fail when a commit has no Signed-off-by trailer matching its author email
     required: false
     default: "false"
+  tested-box:
+    description: >-
+      Start of the template checkbox that says the app was run. A pull request that
+      changes the app without ticking it is closed, and reopened once it is ticked.
+      Drafts wait until they are ready. When empty, nothing is closed.
+    required: false
+    default: ""
+  app-paths:
+    description: JSON array of case-sensitive regular expressions for the paths that change the app
+    required: false
+    default: "[]"
 
 runs:
   using: composite
@@ -56,6 +67,8 @@ runs:
         CONTRIBUTOR_BASE: ${{ inputs.contributor-base }}
         REQUIRE_CLOSES: ${{ inputs.require-closes }}
         REQUIRE_SIGNOFF: ${{ inputs.require-signoff }}
+        TESTED_BOX: ${{ inputs.tested-box }}
+        APP_PATHS: ${{ inputs.app-paths }}
       with:
         script: |
           const run = require(`${process.env.ACTION_PATH}/run.cjs`);

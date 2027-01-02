@@ -199,8 +199,26 @@ and `area-rules`, a JSON array that maps changed paths to area labels.
 ```
 
 The first rule that matches a path gives it its area. A `fallback` area is
-dropped when a product area also matched. The area checkboxes in the pull
+dropped when a product area also matched, and a `sole` area unless every changed
+path is in it. Ticked `macOS 27` boxes under a `Tested` heading become the label
+`macos-27`. The area checkboxes in the pull
 request template must use the same labels as the rules.
+
+To close pull requests nobody ran, pass the start of the template checkbox and the
+paths that change the app:
+
+```yaml
+    tested-box: "I've built and run the app locally"
+    app-paths: '["^App/", "^packages/[^/]+/Sources/"]'
+```
+
+A pull request that touches those paths without the box ticked is labelled
+`untested` and closed, with the reason in the summary comment. Ticking the box
+reopens it, so the calling workflow also needs the `edited` and
+`ready_for_review` types. Drafts are left open. GitHub runs no checks on commits
+pushed while a pull request is closed; push again after it reopens, without
+a force-push, which stops GitHub from reopening it. Give the workflow a concurrency
+group per pull request with `cancel-in-progress: false`, so each run sees what the last one did.
 
 ### CI steps
 
